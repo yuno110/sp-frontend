@@ -41,10 +41,12 @@ export function withdrawProfile(accessToken: string, generation: number) {
   return http.delete('/api/v1/members/me', inSession(accessToken, generation));
 }
 
+/** 무인증이다. 이메일 중복 확인과 같이 Access Token 을 싣지 않는다(§2.3, features/auth/api.ts 의 머리 주석). */
 export function checkNickname(nickname: string) {
   return unwrap(
     http.get<ApiResponse<{ available: boolean }>>('/api/v1/members/check-nickname', {
       params: { nickname },
+      headers: { Authorization: null },
     }),
   );
 }
