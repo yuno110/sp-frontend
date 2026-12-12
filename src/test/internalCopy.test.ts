@@ -3,7 +3,7 @@ import { INTERNAL_COPY, internalCopyIn, visibleCopy } from './internalCopy';
 
 /**
  * 검사 목록의 양성 대조. 패턴의 갈래마다 표본을 잡아야 한다 — 그래야 화면 검사의 빈 결과가 "그런 문구가 없다" 를
- * 뜻한다(sp-docs/process/review-policy.md §4.1 의 "0 을 믿기 전에 패턴의 양성 대조를 세운다").
+ * 뜻한다(sp-docs/process/review-policy.md §4.1 의 "0을 믿기 전에 패턴의 양성 대조를 세운다").
  */
 describe('검사 목록', () => {
   it.each(INTERNAL_COPY.flatMap((c) => c.samples.map((sample) => [c.name, sample, c.pattern] as const)))(
