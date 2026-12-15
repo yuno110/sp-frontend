@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { UNEXPECTED } from '@/lib/api/errorCodes';
+import { NO_RESPONSE } from '@/lib/api/errorCodes';
 import { holds } from '@/test/holds';
 
 /**
@@ -1354,7 +1355,7 @@ describe('요청을 보낸 뒤 바뀐 세션', () => {
 
     expect((await Promise.all(queued)).map((e) => errorOf(e)?.code)).toEqual(['A003', 'A003']);
     expect(posts()).toHaveLength(2);
-    // 서버는 그 Refresh Token 을 회전했다 — 받은 토큰을 버리면 다음 재발급이 거부된다.
+    // 서버는 그 Refresh Token 을 회전했다 — 받은 토큰을 버리면 10초 유예 밖에서는 다음 재발급이 거부된다.
     expect(useAuthStore.getState()).toMatchObject({ refreshToken: 'RT-reissued', sessionFailure: null });
   });
 
@@ -2274,5 +2275,283 @@ describe('토큰 실험 화면의 수동 재발급', () => {
     expect(await screen.findByText(UNEXPECTED)).toBeInTheDocument();
     expect(useAuthStore.getState()).toMatchObject({ accessToken: accessToken('1'), refreshToken: 'RT-1' });
     expect(stored()).toEqual(['RT-1']);
+  });
+
+  /**
+   * 둘째 버튼 — 회전으로 밀려난 직전 토큰을 다시 보내고, 그 답을 회전부터 지난 시간에 따라 정본이 정한 답과 견준다(sp-docs/api-contract.md
+   * §2.1, requirements/member.md §6.3 — 회전부터 10초 이하면 유예로 200, 그 밖이면 401 A002). 화면은 두 재발급을 보내기 전과 받은 뒤의 시각으로
+   * 서버가 잰 경과를 아래 끝(첫 응답부터 둘째 요청까지)과 위 끝(첫 요청부터 둘째 응답까지) 사이로 묶는다(sp-docs/plan/phase2-frontend-integration.md
+   * F-20 의 검증표).
+   *
+   * **시계는 테스트가 정한다.** 화면이 읽는 `performance.now()` 가 `now` 를 돌려준다. 누르기 전에 둔 `now` 가 보낸 때이고, 스텁이 재발급에 답하면서
+   * `now` 를 그 답의 시각으로 옮긴다 — 그것이 받은 때다. 유예만큼 기다리지 않고 가짜 타이머도 쓰지 않는다. **시각은 리터럴이다** — 화면의 유예
+   * 상수에서 계산하면 그 상수가 정본과 달라도 녹색이다. 첫 재발급은 1000 에 보내 1300 에 받는다. 두 재발급 모두 보낸 때와 받은 때를 다르게 둔다 —
+   * 같으면 끝을 잘못 짝지은 판정이 같은 값을 낸다. 유예 밖은 아래 끝이 10초를 막 넘은 때(10001ms)로 둔다 — 유예 값을 늘린 판정을 가른다.
+   * 둘째 버튼은 유예 값에 기대지 않는 이름의 일부(「밀려난 토큰 재사용」)로 찾는다.
+   */
+  describe('둘째 버튼 — 밀려난 토큰의 재발급을 회전부터 지난 시간으로 판정한다', () => {
+    type Page = Awaited<ReturnType<typeof renderApp>>;
+    let now = 0;
+    /** 예정한 재발급의 답 — 차례로 꺼낸다. 답마다 그 답을 받는 시각을 함께 둔다. */
+    let replies: Array<{ at: number; reply: Handler }> = [];
+    let clock: { mockRestore: () => void } | null = null;
+
+    beforeEach(() => {
+      now = 0;
+      replies = [];
+      clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+    });
+
+    afterEach(() => {
+      clock?.mockRestore();
+      clock = null;
+    });
+
+    const second = () => screen.findByRole('button', { name: /밀려난 토큰 재사용/ });
+    /** 「요청 보내기」 패널 — 결과 자리와 오류 상자가 그 안에 있다. 머리글 아래의 안내와 요청 기록은 그 밖이다. */
+    const labPanel = () => screen.getByRole('heading', { name: '요청 보내기' }).closest('section')!;
+    /** 결과 자리 — 정상이면 success, 기대와 다른 답이면 warn 의 색으로 칠한다. 없으면 null 이다. */
+    const resultBox = () => labPanel().querySelector<HTMLElement>('.bg-success-50, .bg-warn-50');
+    const errorBox = () => labPanel().querySelector<HTMLElement>('.bg-danger-50');
+
+    function expectNormal(box: HTMLElement | null) {
+      expect(box).toHaveClass('bg-success-50');
+      expect(box).not.toHaveTextContent('기대와 다른 답이다');
+    }
+
+    function expectUnexpected(box: HTMLElement | null) {
+      expect(box).toHaveClass('bg-warn-50');
+      expect(box).toHaveTextContent('기대와 다른 답이다');
+    }
+
+    /** 유예 응답 — 새 Access Token 과 지금 저장된 Refresh Token(그 회전이 준 RT-2) 그대로다(requirements/member.md §6.3). */
+    const OK_200: Handler = () => ok({ ...tokens('grace'), refreshToken: 'RT-2' });
+    const A002: Handler = (config) => fail(config, 401, 'A002');
+
+    /** 토큰 실험 화면을 연다. 재발급은 예정한 답을 차례로 주고, 답하면서 시계를 그 답의 시각으로 옮긴다. */
+    async function open() {
+      routes = {
+        [ME]: () => ok(PROFILE),
+        [REISSUE]: (config) => {
+          const next = replies.shift();
+          if (!next) throw new Error('예정에 없는 재발급');
+          now = next.at;
+          return next.reply(config);
+        },
+      };
+      const page = await renderApp('/tokens', { loggedIn: true });
+      await screen.findByText(PROFILE.nickname);
+      return page;
+    }
+
+    /** 첫 버튼으로 회전한다 — 1000 에 보내 1300 에 받는다. 그 회전이 준 Refresh Token 은 RT-2 이고 밀려난 것은 RT-1 이다. */
+    async function rotate(page: Page) {
+      replies.push({ at: 1_300, reply: () => ok(tokens('2')) });
+      now = 1_000;
+      fireEvent.click(await button());
+      expect(await screen.findByText(/재발급 성공/)).toBeInTheDocument();
+      expect(page.useAuthStore.getState().refreshToken).toBe('RT-2');
+    }
+
+    /** 둘째 버튼을 `sent` 에 눌러 `received` 에 `reply` 를 받는다. 결과 자리나 오류 상자가 그려지면 결과 자리를 돌려준다 — 없으면 null 이다. */
+    async function pressSecond(sent: number, received: number, reply: Handler) {
+      const before = reissues().length;
+      replies.push({ at: received, reply });
+      now = sent;
+      fireEvent.click(await second());
+      await waitFor(() => expect(reissues()).toHaveLength(before + 1));
+      expect(reissues()[before].body).toEqual({ refreshToken: 'RT-1' });
+      await waitFor(() => expect(resultBox() ?? errorBox()).not.toBeNull());
+      return resultBox();
+    }
+
+    it('유예 안 — 위 끝이 10초 이하일 때 200 이면 정상이다. 유예 안이라는 것과 아래 끝·위 끝의 값이 보인다', async () => {
+      await rotate(await open());
+
+      const box = await pressSecond(6_000, 6_200, OK_200);
+
+      expectNormal(box);
+      expect(box).toHaveTextContent('유예 안');
+      expect(box).toHaveTextContent('아래 끝 4700ms');
+      expect(box).toHaveTextContent('위 끝 5200ms');
+      // 결과에는 기대한 답도 적는다(F-20 의 「판정」 의 칠하기).
+      expect(box).toHaveTextContent('기대 200');
+    });
+
+    it('유예 안 — 같은 때에 401 A002 면 기대와 다른 답이다. 401 과 A002 가 보인다', async () => {
+      await rotate(await open());
+
+      const box = await pressSecond(6_000, 6_200, A002);
+
+      expectUnexpected(box);
+      expect(box).toHaveTextContent('답 401 A002');
+      // 적는 것은 받은 답이 아니라 기대한 답이다.
+      expect(box).toHaveTextContent('기대 200');
+    });
+
+    it('유예 밖 — 아래 끝이 10초를 막 넘었을 때 401 A002 면 정상이다. 401 과 A002 가 보이고 오류 상자는 없다', async () => {
+      await rotate(await open());
+
+      const box = await pressSecond(11_301, 11_501, A002);
+
+      expectNormal(box);
+      expect(box).toHaveTextContent('답 401 A002');
+      expect(errorBox()).toBeNull();
+      expect(box).toHaveTextContent('기대 401 A002');
+    });
+
+    it('유예 밖 — 같은 때에 200 이면 기대와 다른 답이다', async () => {
+      await rotate(await open());
+
+      expectUnexpected(await pressSecond(11_301, 11_501, OK_200));
+    });
+
+    it.each<[string, Handler]>([
+      ['200', OK_200],
+      ['401 A002', A002],
+    ])('경계 — 아래 끝이 10초 정각이고 위 끝은 넘을 때 %s 도 정상이다. 경계라는 것이 보인다 — 서버가 잰 경과가 정각일 수 있다', async (_, reply) => {
+      await rotate(await open());
+
+      const box = await pressSecond(11_300, 11_500, reply);
+
+      expectNormal(box);
+      expect(box).toHaveTextContent('경계');
+      expect(box).toHaveTextContent('기대 200 이나 401 A002');
+    });
+
+    it('위 끝 10초 정각 — 위 끝이 10초 정각이고 아래 끝은 그보다 짧을 때 401 A002 면 기대와 다른 답이다 — 정각은 유예 쪽이다', async () => {
+      await rotate(await open());
+
+      expectUnexpected(await pressSecond(10_800, 11_000, A002));
+    });
+
+    it('창 — 유예 안에서 200 을 받은 뒤 다시 눌러 아래 끝(첫 응답부터 그 요청까지)이 10초를 막 넘었을 때 401 A002 면 정상이다 — 유예 응답은 창을 밀지 않는다', async () => {
+      await rotate(await open());
+
+      expectNormal(await pressSecond(5_000, 5_200, OK_200));
+      expectNormal(await pressSecond(11_301, 11_501, A002));
+    });
+
+    it('세션이 바뀌었다 — 회전 뒤 다른 재발급이 다시 회전해 스토어의 Refresh Token 이 다른 값이면(세대는 그대로다) 유예 안이어도 401 A002 가 정상이다 — 직전 토큰은 하나뿐이다', async () => {
+      const page = await open();
+      await rotate(page);
+      const { sessionGeneration } = page.useAuthStore.getState();
+      // 다른 재발급 — 401 복구의 자동 재발급이 RT-2 를 보내 다시 회전한다. 재발급은 세대를 올리지 않는다(stores/authStore.ts 의 setReissuedTokens).
+      let sent = 0;
+      routes['GET /api/v1/posts/me'] = (config) => (++sent === 1 ? fail(config, 401, 'A003') : ok(EMPTY_PAGE));
+      replies.push({ at: 3_300, reply: () => ok(tokens('3')) });
+      now = 3_000;
+      await act(async () => {
+        await page.http.get('/api/v1/posts/me');
+      });
+      expect(reissues().at(-1)!.body).toEqual({ refreshToken: 'RT-2' });
+      expect(page.useAuthStore.getState()).toMatchObject({ refreshToken: 'RT-3', sessionGeneration });
+
+      expectNormal(await pressSecond(6_000, 6_200, A002));
+    });
+
+    it('세션이 끝났다 — 회전 뒤 스토어의 Refresh Token 이 비면(이 화면에 머문다) 유예 안이어도 401 A002 가 정상이다', async () => {
+      const page = await open();
+      await rotate(page);
+      // 세션이 끝난다 — 401 복구의 자동 재발급이 거부되어 토큰을 비운다. `/tokens` 는 공개 화면이라 그 자리에 머문다.
+      routes['GET /api/v1/posts/me'] = (config) => fail(config, 401, 'A003');
+      replies.push({ at: 3_300, reply: A002 });
+      now = 3_000;
+      await act(async () => {
+        await page.http.get('/api/v1/posts/me').catch(() => null);
+      });
+      expect(page.useAuthStore.getState().refreshToken).toBeNull();
+      expect(pathname()).toBe('/tokens');
+
+      expectNormal(await pressSecond(6_000, 6_200, A002));
+    });
+
+    it('누를 때의 스토어로 본다 — 답을 기다리는 사이 같은 탭의 다른 재발급이 다시 회전해도(같은 계정) 유예 안의 200 은 정상이다', async () => {
+      const page = await open();
+      await rotate(page);
+      const before = reissues().length;
+      const gate = deferred();
+      replies.push({
+        at: 6_200,
+        reply: async (config) => {
+          await gate.promise;
+          return OK_200(config);
+        },
+      });
+      now = 6_000;
+      fireEvent.click(await second());
+      await waitFor(() => expect(reissues()).toHaveLength(before + 1));
+      expect(reissues()[before].body).toEqual({ refreshToken: 'RT-1' });
+
+      // 답을 기다리는 사이 같은 탭의 다른 재발급(같은 계정 — 세대는 그대로다)이 RT-2 를 다시 회전한다. 서버가 둘째 버튼의 재발급을 그 회전보다
+      // 먼저 판정했으면 답은 유예의 200 이다. 판정은 누를 때의 스토어를 본다(F-20 의 「판정」·「화면이 보지 못하는 것」).
+      act(() => page.useAuthStore.getState().setReissuedTokens(tokens('3')));
+      expect(page.useAuthStore.getState().refreshToken).toBe('RT-3');
+      expect(resultBox()).toBeNull();
+      gate.resolve();
+
+      await waitFor(() => expect(resultBox() ?? errorBox()).not.toBeNull());
+      const box = resultBox();
+      expectNormal(box);
+      expect(box).toHaveTextContent('유예 안');
+    });
+
+    it('다른 계정의 세션이 들어섰다 — 회전 뒤 이 화면에 머문 채 다른 계정으로 로그인했어도 유예 안의 401 A002 가 정상이다 — 계정으로 가르지 않는다', async () => {
+      const page = await open();
+      await rotate(page);
+      // 다른 계정(sub 8)의 세션이 들어선다 — 로그인 화면에서 낸 로그인의 응답이 이 화면으로 옮긴 뒤에 온 것이다(pages/LoginPage.tsx 의 setTokens).
+      // 계정마다 행이 하나라 회전한 행은 그대로이고 서버는 유예 안이면 200 을 주지만, 화면은 그것을 보지 못하고 401 A002 를 기대한다(F-20 의
+      // 「화면이 보지 못하는 것」 — 판정을 계정으로 가르지 않는 까닭은 D-64 가 갖는다).
+      const otherAccount = {
+        ...tokens('B'),
+        accessToken: [
+          btoa(JSON.stringify({ alg: 'RS256' })),
+          btoa(JSON.stringify({ sub: '8', role: 'USER', exp: EXP, tag: 'B' })),
+          'signature',
+        ].join('.'),
+      };
+      act(() => page.useAuthStore.getState().setTokens(otherAccount));
+      expect(page.useAuthStore.getState().refreshToken).toBe('RT-B');
+      expect(pathname()).toBe('/tokens');
+
+      expectNormal(await pressSecond(6_000, 6_200, A002));
+    });
+
+    it.each<[string, Handler, string]>([
+      ['500 C005', (config) => fail(config, 500, 'C005'), 'C005'],
+      ['401 A003 — 상태만 같다', (config) => fail(config, 401, 'A003'), 'A003'],
+      ['403 A002 — 코드만 같다', (config) => fail(config, 403, 'A002'), 'A002'],
+      ['응답 없음', (config) => noResponse(config, AxiosError.ERR_NETWORK), NO_RESPONSE],
+    ])('그 밖의 실패(%s) — 판정하지 않고 지금처럼 오류 상자로 보인다', async (_, reply, shown) => {
+      await rotate(await open());
+
+      expect(await pressSecond(6_000, 6_200, reply)).toBeNull();
+
+      expect(errorBox()).toHaveTextContent(shown);
+    });
+
+    it.each<[string, Handler, string]>([
+      ['500 C005', (config) => fail(config, 500, 'C005'), 'C005'],
+      ['응답 없음', (config) => noResponse(config, AxiosError.ERR_NETWORK), NO_RESPONSE],
+    ])('첫 버튼의 실패(%s) — 회전한 뒤 첫 버튼이 실패하면 둘째 버튼을 누를 수 없다 — 첫 버튼을 누르기 전과 같다. 그 실패는 지금처럼 오류 상자로 보인다', async (_, reply, shown) => {
+      const page = await open();
+      expect(await second()).toBeDisabled();
+      await rotate(page);
+      expect(await second()).toBeEnabled();
+
+      replies.push({ at: 2_300, reply });
+      now = 2_000;
+      fireEvent.click(await button());
+
+      await waitFor(() => expect(errorBox()).not.toBeNull());
+      expect(errorBox()).toHaveTextContent(shown);
+      expect(await second()).toBeDisabled();
+    });
+
+    it('둘째 버튼의 이름 — 「유예 안이면 200, 10초 뒤면 401 A002」 가 그 글자 그대로 보인다', async () => {
+      await open();
+
+      expect(await second()).toHaveTextContent('유예 안이면 200, 10초 뒤면 401 A002');
+    });
   });
 });

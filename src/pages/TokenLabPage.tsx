@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import http from '@/lib/api/client';
+import axios from 'axios';
+import http, { errorOf } from '@/lib/api/client';
 import { reissue } from '@/features/auth/api';
 import { decodeClaims, secondsUntilExpiry } from '@/lib/jwt';
 import { useAuthStore } from '@/stores/authStore';
@@ -30,6 +31,72 @@ const TARGETS = [
   { label: 'board — GET /api/v1/posts/me', path: '/api/v1/posts/me' },
 ];
 
+/**
+ * 직전 Refresh Token 의 재사용 유예(초) — 회전으로 밀려난 토큰을 회전부터 이 시간 안에 다시 보내면 200 이고, 그 밖이면 401 A002 다
+ * (sp-docs/api-contract.md §2.1 의 「회전 뒤 10초의 유예」, 판정 규칙은 requirements/member.md §6.3). 화면은 이 값을 서버에서 받지
+ * 않는다 — 정본의 값이 바뀌면 여기를 고친다. 둘째 버튼의 판정(`judge`)과 이 화면의 문구가 이 값을 쓴다.
+ */
+const REUSE_GRACE_SECONDS = 10;
+
+/** 첫 버튼이 성공한 회전 — 그 재발급을 보내기 전과 받은 뒤의 시각(`performance.now()`)과 그 회전이 준 Refresh Token. */
+interface Rotation {
+  sentAt: number;
+  receivedAt: number;
+  refreshToken: string;
+}
+
+/** 둘째 버튼이 판정하는 답 — 토큰을 받은 200 과, 상태가 401 이면서 코드가 A002 인 실패다. */
+type Answer = '200' | 'A002';
+
+const answerText = (answer: Answer) => (answer === '200' ? '200' : '401 A002');
+
+/** 간격을 ms 로, 소수 한 자리까지 적는다. 판정은 반올림하지 않은 값으로 한다. */
+const ms = (value: number) => `${Math.round(value * 10) / 10}ms`;
+
+/**
+ * 둘째 버튼의 판정 — 밀려난 토큰의 재발급이 받은 답을, 회전부터 지난 시간에 따라 정본이 정한 답과 견준다(requirements/member.md §6.3 의 표).
+ *
+ * 화면은 서버의 회전 시각을 모르고 브라우저와 서버의 시계는 어긋난다. 그래서 두 재발급을 각각 보내기 전과 받은 뒤에 이 탭의 단조 시계
+ * (`performance.now()` — 벽시계는 조정되면 잰 간격이 틀린다)로 재고, 서버가 잰 경과를 **아래 끝**(첫 재발급을 받은 때부터 둘째를 보낸
+ * 때까지)과 **위 끝**(첫 재발급을 보낸 때부터 둘째를 받은 때까지) 사이로 묶는다 — 서버의 회전은 첫 재발급의 두 시각 사이에, 판정은 둘째의
+ * 두 시각 사이에 있다. 간격끼리만 견주므로 두 시계의 어긋남은 지워진다.
+ *
+ * - 위 끝이 유예 이하면 200, 아래 끝이 유예를 넘으면 401 A002 를 기대한다. 그 사이는 경계라 두 답 모두 정본과 맞는다. 유예 정각은 유예
+ *   쪽이다 — 판정 시각이 회전 시각 + 유예 이하면 유예다(같은 표). 그래서 위 끝이 정각이면 200 이고, 아래 끝이 정각이면 경계다 — 서버가 잰
+ *   경과가 정각일 수 있다. 지난 시간은 회전부터 잰다 — 유예 응답은 창을 밀지 않는다(같은 절)
+ * - 누를 때 스토어의 Refresh Token 이 그 회전이 준 값이 아니면(`moved` — 비었어도) 지난 시간과 상관없이 401 A002 를 기대한다. 직전 토큰은
+ *   하나뿐이고, 같은 계정의 로그인은 직전 토큰을 비우며, 행이 없으면 유예도 없다(같은 절). 다른 계정의 세션이 들어선 것은 이 까닭에 들지
+ *   않는다 — 계정마다 행이 하나라 회전한 행은 그대로이고 유예 안이면 200 이지만(§6.4), 화면은 회전한 행이 그대로인지 보지 못한다. 그런
+ *   경우는 패널의 안내가 적는다
+ *
+ * 결과에는 받은 답, 아래 끝과 위 끝의 값, 기대한 답을 함께 적는다.
+ */
+function judge(rotation: Rotation, moved: boolean, sentAt: number, receivedAt: number, answer: Answer) {
+  const grace = REUSE_GRACE_SECONDS * 1000;
+  const lower = sentAt - rotation.receivedAt;
+  const upper = receivedAt - rotation.sentAt;
+  let expected: Answer | 'either';
+  let why: string;
+  if (moved) {
+    expected = 'A002';
+    why = '회전 뒤 이 탭의 Refresh Token 이 그 회전이 준 값이 아니다';
+  } else if (upper <= grace) {
+    expected = '200';
+    why = `유예 안 — 위 끝이 ${REUSE_GRACE_SECONDS}초 이하`;
+  } else if (lower > grace) {
+    expected = 'A002';
+    why = `유예 밖 — 아래 끝이 ${REUSE_GRACE_SECONDS}초를 넘는다`;
+  } else {
+    expected = 'either';
+    why = `경계 — 아래 끝은 ${REUSE_GRACE_SECONDS}초 이하이고 위 끝은 넘는다`;
+  }
+  const expectedText = expected === 'either' ? '200 이나 401 A002' : answerText(expected);
+  return {
+    normal: expected === 'either' || expected === answer,
+    text: `답 ${answerText(answer)} · 아래 끝 ${ms(lower)} · 위 끝 ${ms(upper)} · 기대 ${expectedText}(${why})`,
+  };
+}
+
 export function TokenLabPage() {
   const accessToken = useAuthStore((s) => s.accessToken);
   const refreshToken = useAuthStore((s) => s.refreshToken);
@@ -37,9 +104,11 @@ export function TokenLabPage() {
   const [target, setTarget] = useState(TARGETS[0].path);
   // 회전으로 밀려난 직전 Refresh Token. 스토어는 새 것으로 덮이므로 여기 따로 둔다.
   const [usedRefreshToken, setUsedRefreshToken] = useState<string | null>(null);
+  // 그 회전의 두 시각과 그 회전이 준 Refresh Token — 둘째 버튼의 판정(`judge`)이 쓴다. 첫 버튼이 실패하면 비우고, 비면 둘째 버튼은 눌리지 않는다.
+  const [rotation, setRotation] = useState<Rotation | null>(null);
   const [raw, setRaw] = useState('');
   const [result, setResult] = useState<string | null>(null);
-  // 기대한 성공인지 기대와 다른 성공인지. 뒤쪽을 초록으로 칠하면 문장과 색이 어긋난다.
+  // 기대한 답인지 기대와 다른 답인지. 뒤쪽을 초록으로 칠하면 문장과 색이 어긋난다.
   const [resultKind, setResultKind] = useState<'ok' | 'unexpected'>('ok');
   const [error, setError] = useState<unknown>(null);
 
@@ -104,13 +173,14 @@ export function TokenLabPage() {
       <Panel title="수동 재발급 — 회전 확인">
         <p className="text-xs text-muted">
           Refresh Token 은 재발급 때 회전 발급된다(api-contract.md §2.1, security.md §1).
-          그래서 응답의 refreshToken 까지 함께 저장해야 하고, accessToken 만 받으면 두 번째
-          갱신부터 막힌다.
+          그래서 응답의 refreshToken 까지 함께 저장해야 하고, accessToken 만 받으면 {REUSE_GRACE_SECONDS}초
+          유예 밖에서는 두 번째 갱신부터 막힌다.
         </p>
         <p className="mt-2 text-xs text-muted">
           <b>버튼을 두 번 누르는 것으로는 회전이 보이지 않는다</b> — 두 번째 누름은 이미 갱신된
-          새 토큰을 보내므로 둘 다 성공한다. 회전을 보려면 <b>밀려난 토큰을 다시 보내야</b> 한다.
-          재발급 거부는 만료만 A003 이고 나머지는 전부 A002 다(§8.5) — 쓰인 토큰도 그쪽이다.
+          새 토큰을 보내므로 둘 다 성공한다. 회전을 보려면 <b>밀려난 토큰을 다시 보내야</b> 하고, 그
+          거부는 회전부터 {REUSE_GRACE_SECONDS}초가 지나야 보인다. 재발급 거부는 만료만 A003 이고
+          나머지는 전부 A002 다(§8.5) — {REUSE_GRACE_SECONDS}초 유예 밖에서는 쓰인 토큰도 그쪽이다.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button
@@ -123,7 +193,10 @@ export function TokenLabPage() {
                 if (!refreshToken) return;
                 const sent = refreshToken;
                 try {
+                  const sentAt = performance.now();
                   const next = await reissue(sent);
+                  // 회전의 두 시각과 그 회전이 준 Refresh Token 을 둘째 버튼의 판정에 넘긴다 — 서버의 회전은 두 시각 사이에 있다(judge).
+                  setRotation({ sentAt, receivedAt: performance.now(), refreshToken: next.refreshToken });
                   // 같은 세션이 이어지는 것이다 — 세션을 바꾸지 않는다. 그 사이 토큰이 바뀌었으면 저장하지 않는다. 가르는 것은 Refresh Token 의
                   // 문자열이다 — 다시 로그인했어도 보낸 값과 같으면 저장한다.
                   const unchanged = useAuthStore.getState().refreshToken === sent;
@@ -138,6 +211,9 @@ export function TokenLabPage() {
                       (unchanged ? '' : ' — 그 사이 토큰이 바뀌어 저장하지 않았다'),
                   );
                 } catch (e) {
+                  // 회전 정보를 비운다 — 실패한 재발급도 서버에서는 회전했을 수 있어(응답만 잃었을 수 있다 — requirements/member.md §6.3
+                  // 의 머리) 앞 회전의 정보로는 판정하지 못한다. 다시 회전할 때까지 둘째 버튼은 눌리지 않는다 — 첫 버튼을 누르기 전과 같다.
+                  setRotation(null);
                   setError(e);
                 }
               })()
@@ -146,26 +222,39 @@ export function TokenLabPage() {
             POST /api/v1/auth/reissue — 현재 토큰
           </Button>
           <Button
-            disabled={!usedRefreshToken}
+            disabled={!usedRefreshToken || !rotation}
             onClick={() =>
               void (async () => {
                 setResult(null);
                 setError(null);
-                if (!usedRefreshToken) return;
+                if (!usedRefreshToken || !rotation) return;
+                // 판정은 누를 때의 스토어를 본다 — 그 회전이 준 값이 아니면(비었어도) 401 A002 를 기대한다(judge).
+                const moved = useAuthStore.getState().refreshToken !== rotation.refreshToken;
+                const sentAt = performance.now();
+                let answer: Answer;
                 try {
-                  const next = await reissue(usedRefreshToken);
-                  // 이 성공은 기대와 다른 답이다. 색도 그렇게 칠한다.
-                  setResultKind('unexpected');
-                  setResult(
-                    `밀려난 토큰이 또 통과했다 — 회전이 무효화되지 않았다 (expiresIn ${next.accessTokenExpiresIn}s)`,
-                  );
+                  // 받은 토큰은 저장하지 않는다 — 판정만 한다.
+                  await reissue(usedRefreshToken);
+                  answer = '200';
                 } catch (e) {
-                  setError(e);
+                  // 판정하는 거부는 상태가 401 이면서 코드가 A002 인 것뿐이다. 그 밖의 실패(다른 코드의 401, 다른 상태의 A002, 500, 응답
+                  // 없음)는 판정하지 않고 오류 상자로 보인다 — 정본이 직전 토큰의 재발급에 정한 답은 200 과 A002 다(직전 토큰은 만료를 보지
+                  // 않는다 — requirements/member.md §6.0).
+                  if (!(axios.isAxiosError(e) && e.response?.status === 401 && errorOf(e)?.code === 'A002')) {
+                    setError(e);
+                    return;
+                  }
+                  answer = 'A002';
                 }
+                const receivedAt = performance.now();
+                const { normal, text } = judge(rotation, moved, sentAt, receivedAt, answer);
+                // 판정한 A002 는 결과 자리에만 적는다 — 정상으로 칠한 답을 오류 상자에도 그리면 문장과 색이 어긋난다.
+                setResultKind(normal ? 'ok' : 'unexpected');
+                setResult(text);
               })()
             }
           >
-            밀려난 토큰 재사용 (401 A002 예상)
+            밀려난 토큰 재사용 — 유예 안이면 200, {REUSE_GRACE_SECONDS}초 뒤면 401 A002
           </Button>
         </div>
         <p className="mt-2 font-mono text-xs text-faint">
@@ -173,8 +262,21 @@ export function TokenLabPage() {
           {usedRefreshToken ? ` · 밀려난 것 …${usedRefreshToken.slice(-12)}` : ''}
         </p>
         <p className="mt-2 text-xs text-faint">
-          두 번째 버튼이 성공하면 그것은 <b>결함</b>이다. 결과를 화면에 그대로 적는다 — 기대와
-          다른 답을 성공으로 칠하지 않는다.
+          두 번째 버튼은 회전부터 지난 시간으로 판정한다. 서버의 회전 시각은 모르므로 두 재발급을
+          보내기 전과 받은 뒤의 시각으로 서버가 잰 경과를 <b>아래 끝</b>(첫 응답부터 둘째 요청까지)과{' '}
+          <b>위 끝</b>(첫 요청부터 둘째 응답까지) 사이로 묶는다. 위 끝이 {REUSE_GRACE_SECONDS}초 이하면
+          유예 안이라 200 이, 아래 끝이 {REUSE_GRACE_SECONDS}초를 넘으면 유예 밖이라 401 A002 가
+          정상이고, 그 사이의 경계에서는 둘 다 정상이다. 회전 뒤 이 탭의 Refresh Token 이 그 회전이 준
+          값이 아니면(다시 회전했거나 다시 로그인했거나 비었다) 시간과 상관없이 401 A002 가 정상이다.
+          그 밖의 실패는 판정하지 않고 오류로 보인다.
+        </p>
+        <p className="mt-2 text-xs text-faint">
+          화면이 보지 못하는 일이 있으면 정본대로의 답도 기대와 다른 답으로 칠해질 수 있다 — 그 회전
+          뒤 이 탭이 모르게 서버의 그 세션 행이 바뀐 것(같은 계정의 다른 곳 로그인, 복제한 탭의
+          회전·로그아웃, 비밀번호 변경·재설정·탈퇴, 두 번째 버튼이 도는 사이 이 탭의 자동 재발급),
+          이 탭에 다른 계정의 세션이 들어선 것, 회전이 첫 버튼의 두 시각 밖에서 일어난 것(첫 버튼과
+          겹친 다른 재발급이 먼저 회전했다), 두 시계의 빠르기 차이와 서버 시계의 조정이다. 첫 버튼이
+          실패하면 회전 정보를 비우므로 다시 회전할 때까지 두 번째 버튼은 눌리지 않는다.
         </p>
       </Panel>
 

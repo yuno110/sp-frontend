@@ -108,7 +108,7 @@ async function reissue(refreshToken: string): Promise<string> {
     // auth 를 거치므로, 지우면 auth 의 장애가 로그아웃이 된다.
     if (isReissueRejection(e)) {
       // 거부는 세션도 본다 — 새 세션의 Refresh Token 이 보낸 값과 같으면 문자열로는 앞 세션의 거부가 새 세션을 지운다. 성공은
-      // 문자열로 판단한다 — 서버가 그 값을 회전했으므로 받은 토큰을 버리면 그 세션의 다음 재발급이 거부된다.
+      // 문자열로 판단한다 — 서버가 그 값을 회전했으므로 받은 토큰을 버리면 10초 유예 밖에서는 그 세션의 다음 재발급이 거부된다.
       if (useAuthStore.getState().sessionGeneration !== generation) throw new SupersededReissue('그 사이 세션이 바뀌었다');
       useAuthStore.getState().clear();
     }
@@ -118,7 +118,7 @@ async function reissue(refreshToken: string): Promise<string> {
   // 2xx 인데 토큰이 없는 응답도 계약의 거부가 아니다 — 재발급 주소의 오설정도 이렇게 올 수 있다. 토큰을 비우지 않고 실패만 전한다.
   const fresh = requireTokens(token);
   // Refresh Token 도 회전 발급되므로 둘을 함께 저장한다 — accessToken 만 받으면
-  // 회전된 refreshToken 이 유실되고 두 번째 갱신부터 막힌다(api-contract.md §2.1).
+  // 회전된 refreshToken 이 유실되고 10초 유예 밖에서는 두 번째 갱신부터 막힌다(api-contract.md §2.1).
   useAuthStore.getState().setReissuedTokens(fresh);
   return fresh.accessToken;
 }

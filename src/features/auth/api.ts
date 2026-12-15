@@ -94,7 +94,7 @@ export async function confirmPasswordReset(token: string, newPassword: string): 
 
 /**
  * 응답은 로그인과 같은 `TokenResponse` 다(§2.1). **Refresh Token 도 회전 발급된다** —
- * 응답의 둘을 함께 저장해야 하고, 그러지 않으면 두 번째 갱신부터 막힌다.
+ * 응답의 둘을 함께 저장해야 하고, 그러지 않으면 10초 유예 밖에서는 두 번째 갱신부터 막힌다.
  *
  * 화면에서 손으로 재발급해 볼 때 쓴다(`/tokens`). **인터셉터는 이 함수를 쓰지 않는다** —
  * 그쪽은 재시도 인터셉터가 달리지 않은 별도 인스턴스가 필요해서 `lib/api/client.ts` 안에
