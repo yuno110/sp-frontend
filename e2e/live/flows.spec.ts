@@ -1,4 +1,4 @@
-import type { Page, Request, Response } from '@playwright/test';
+import type { Locator, Page, Request, Response } from '@playwright/test';
 import { allowed, expect, test, type Traffic } from './fixtures.ts';
 
 /**
@@ -40,8 +40,27 @@ const newAccount = (): Account => ({
 
 const main = (page: Page) => page.getByRole('main');
 const banner = (page: Page) => page.getByRole('banner');
-const at = (page: Page, path: string | RegExp) =>
-  page.waitForURL((url) => (typeof path === 'string' ? url.pathname === path : path.test(url.pathname)));
+/** 본문의 제목(h1·패널 제목). heading 역할로 찾는다 — 같은 글자의 링크가 다른 화면에 있다(로그인 화면의 「인증 메일 다시 받기」). */
+const heading = (page: Page, name: string) => main(page).getByRole('heading', { name, exact: true });
+
+/**
+ * 화면을 옮긴 뒤 도착한 화면에 선다 — 주소가 맞고, 그 화면의 표지(`landmark`)가 보일 때까지 기다린다(F-19).
+ *
+ * 주소가 맞아도 화면은 아직 앞 화면일 수 있다. 라우터는 주소를 먼저 바꾸고 화면은 그 뒤에 전환으로 그린다 — `RouterProvider` 는
+ * `useTransitions` 를 받지 않으면 새 상태를 `React.startTransition` 안에서 넣고(이 앱은 주지 않는다 — `src/App.tsx`), 그 전환이
+ * 커밋될 때까지 앞 화면이 DOM 에 남는다. 그 사이에 찾은 요소는 앞 화면의 것일 수 있다 — 2026-12-15 「인증 전 로그인」 의 재발송 단계가
+ * 「이메일」 을 로그인 화면의 칸에 채웠고, 요청은 그 뒤 그려진 재발송 화면의 빈 칸으로 나갔다(sp-docs/plan/phase1.md 의 D-62).
+ * `flushSync` 를 준 이동(로그아웃·탈퇴 뒤의 `/login` — `src/components/Layout.tsx`·`src/pages/MyPage.tsx`)은 예외다 —
+ * `RouterProvider` 가 그것을 `useTransitions` 보다 먼저 보고 로그인 화면을 동기로 그려, 주소가 맞을 때 앞 화면은 이미 내려가 있다.
+ *
+ * 표지는 도착한 화면에만 있는 요소다. 그 화면으로 오는 모든 앞 화면에 없는 것을 고른다 — 도우미 안의 부름은 부르는 흐름마다 앞
+ * 화면이 다르다. 전환은 한 번의 커밋으로 화면을 바꾸므로 표지가 보이면 앞 화면은 내려가 있다. 앞 화면에도 있는 요소(예: 재발송 화면의
+ * 「이메일」 칸)를 표지로 삼으면 같은 경합이 남는다. 같은 화면으로 가는 전환은 앞 화면이 곧 도착한 화면이다.
+ */
+const at = async (page: Page, path: string | RegExp, landmark: Locator) => {
+  await page.waitForURL((url) => (typeof path === 'string' ? url.pathname === path : path.test(url.pathname)));
+  await expect(landmark, `${String(path)} 에 도착한 화면의 표지`).toBeVisible();
+};
 const panel = (page: Page, title: string) =>
   main(page).locator('section').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
 /** 글 상세의 글 칸 — 제목(h1)이 있는 칸이다. 댓글 칸에도 「수정」·「삭제」가 있어 버튼을 이 안에서 찾는다. */
@@ -202,11 +221,11 @@ async function verifyByMail(page: Page, email: string, count = 1) {
 /** 인증한 뒤 처음 로그인한다 — 인증 화면의 로그인 안내에서. 프로필이 없으므로 화면이 프로필 등록으로 보낸다. */
 async function firstLogin(page: Page, account: Account) {
   await main(page).getByRole('link', { name: '로그인하기', exact: true }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await main(page).getByLabel('이메일', { exact: true }).fill(account.email);
   await main(page).getByLabel('비밀번호', { exact: true }).fill(PASSWORD);
   await main(page).getByRole('button', { name: '로그인', exact: true }).click();
-  await at(page, '/signup/profile');
+  await at(page, '/signup/profile', heading(page, '프로필 등록'));
 }
 
 /** 프로필을 등록한다. 목록이 다 그려지고 목록 화면의 조회가 끝나면 끝난다 — 뒤따르는 흐름이 새로고침할 수 있다. */
@@ -214,7 +233,7 @@ async function registerProfile(page: Page, account: Account) {
   await main(page).getByLabel('닉네임', { exact: true }).fill(account.nickname);
   const listed = nextLists(page);
   await main(page).getByRole('button', { name: '프로필 등록', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   await expectLoggedIn(page, account.nickname);
   await listed;
   await listShown(page);
@@ -240,47 +259,47 @@ async function openProtected(page: Page) {
   // 목록은 받아 둔 것을 먼저 그리고 다시 받는다 — 다시 받는 응답이 끝나기 전에 떠나면 그 요청이 끊겨 실패한 요청으로 남는다.
   const relisted = nextLists(page);
   await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   await relisted;
   await listShown(page);
   await banner(page).getByRole('link', { name: '마이페이지', exact: true }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await page.goto('/posts/new');
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await expect(main(page).getByRole('heading', { name: '로그인', exact: true })).toBeVisible();
 }
 
 async function logIn(page: Page, account: Account) {
   await banner(page).getByRole('link', { name: '로그인', exact: true }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await main(page).getByLabel('이메일', { exact: true }).fill(account.email);
   await main(page).getByLabel('비밀번호', { exact: true }).fill(PASSWORD);
   await main(page).getByRole('button', { name: '로그인', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   await expectLoggedIn(page, account.nickname);
 }
 
 /** 탈퇴 — 마이페이지의 탈퇴 칸에서 비밀번호를 한 번 내는 한 동작이다. 로그인 화면이 끝났다고 알리면 끝난다. */
 async function withdraw(page: Page) {
   await banner(page).getByRole('link', { name: '마이페이지', exact: true }).click();
-  await at(page, '/me');
+  await at(page, '/me', heading(page, '마이페이지'));
   const section = panel(page, '탈퇴');
   await section.getByLabel('현재 비밀번호', { exact: true }).fill(PASSWORD);
   await section.getByRole('button', { name: '탈퇴', exact: true }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await expect(main(page).getByText('탈퇴했습니다.', { exact: true })).toBeVisible();
 }
 
 /** 글을 쓴다 — 목록의 「새 글」에서. 상세에 도착하면 그 글의 id 를 돌려준다. */
 async function writePost(page: Page, title: string, content: string): Promise<string> {
   await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   await main(page).getByRole('button', { name: '새 글', exact: true }).click();
-  await at(page, '/posts/new');
+  await at(page, '/posts/new', heading(page, '새 글'));
   await main(page).getByLabel('제목', { exact: true }).fill(title);
   await main(page).getByLabel('본문', { exact: true }).fill(content);
   await main(page).getByRole('button', { name: '등록', exact: true }).click();
-  await at(page, /^\/posts\/\d+$/);
+  await at(page, /^\/posts\/\d+$/, postPanel(page));
   await expect(main(page).getByRole('heading', { name: title, exact: true })).toBeVisible();
   return new URL(page.url()).pathname.split('/')[2];
 }
@@ -288,11 +307,11 @@ async function writePost(page: Page, title: string, content: string): Promise<st
 /** 내 글에서 그 글을 열어 지운다 — 흐름이 쓴 글을 치운다. 목록에 도착하면 끝난다. */
 async function removeMyPost(page: Page, title: string) {
   await banner(page).getByRole('link', { name: '내 글', exact: true }).click();
-  await at(page, '/posts/mine');
+  await at(page, '/posts/mine', heading(page, '내 글'));
   await main(page).getByRole('link', { name: title, exact: true }).click();
-  await at(page, /^\/posts\/\d+$/);
+  await at(page, /^\/posts\/\d+$/, postPanel(page));
   await postPanel(page).getByRole('button', { name: '삭제', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
 }
 
 test('가입 — 메일의 링크로 인증하고 로그인해 프로필까지 만들어지고 로그인 상태다', async ({ page, traffic }) => {
@@ -307,7 +326,7 @@ test('가입 — 메일의 링크로 인증하고 로그인해 프로필까지 �
   ]);
   // 마이페이지가 두 서비스에서 그 계정과 프로필을 읽는다 — 이메일은 auth, 닉네임은 member 다.
   await banner(page).getByRole('link', { name: '마이페이지', exact: true }).click();
-  await at(page, '/me');
+  await at(page, '/me', heading(page, '마이페이지'));
   await expect(panel(page, '계정').getByText(account.email, { exact: true })).toBeVisible();
   await expect(panel(page, '프로필').getByText(account.nickname, { exact: true })).toBeVisible();
 
@@ -320,7 +339,7 @@ test('인증 전 로그인 — 인증 메일을 다시 받는 길을 안내한�
 
   // 인증하기 전에 로그인한다 — 비밀번호가 맞아도 403 AU006 이다(sp-docs/api-contract.md §2.1).
   await banner(page).getByRole('link', { name: '로그인', exact: true }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await main(page).getByLabel('이메일', { exact: true }).fill(account.email);
   await main(page).getByLabel('비밀번호', { exact: true }).fill(PASSWORD);
   await main(page).getByRole('button', { name: '로그인', exact: true }).click();
@@ -333,7 +352,7 @@ test('인증 전 로그인 — 인증 메일을 다시 받는 길을 안내한�
 
   // 안내를 따라 인증 메일을 다시 받는다 — 앞 메일의 링크는 죽고 새 메일의 링크만 산다(sp-docs/requirements/member.md §11.1).
   await main(page).getByRole('link', { name: '인증 메일 다시 받기', exact: true }).click();
-  await at(page, '/verify-email/resend');
+  await at(page, '/verify-email/resend', heading(page, '인증 메일 다시 받기'));
   await main(page).getByLabel('이메일', { exact: true }).fill(account.email);
   await main(page).getByRole('button', { name: '인증 메일 보내기', exact: true }).click();
   await expect(main(page).getByText('요청을 받았습니다.', { exact: false })).toBeVisible();
@@ -358,7 +377,7 @@ test('새로고침 — 로그인 상태가 이어진다', async ({ page, traffic
   ]);
   // 보호된 화면도 그대로 열린다.
   await banner(page).getByRole('link', { name: '마이페이지', exact: true }).click();
-  await at(page, '/me');
+  await at(page, '/me', heading(page, '마이페이지'));
   await expect(panel(page, '계정').getByText(account.email, { exact: true })).toBeVisible();
 
   await withdraw(page);
@@ -377,11 +396,11 @@ test('글 작성 → 상세 → 수정 → 삭제 — 각 단계가 반영되고
   // 다시 받은 것만 댓글이 1 이다.
   const listed = nextListSent(page);
   await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   await commentOutside(page, await listed, id);
   const reread = nextGet(page, `/api/v1${detail}`);
   await main(page).getByRole('link', { name: title, exact: true }).click();
-  await at(page, detail);
+  await at(page, detail, postPanel(page));
   await detailDrawn(page, await reread, 1);
   await expect(postPanel(page).getByRole('link', { name: account.nickname, exact: true })).toBeVisible();
   await expect(main(page).getByText(content, { exact: true })).toBeVisible();
@@ -394,7 +413,7 @@ test('글 작성 → 상세 → 수정 → 삭제 — 각 단계가 반영되고
   const contentBox = main(page).getByLabel('본문', { exact: true });
   const loaded = nextGet(page, `/api/v1${detail}`);
   await postPanel(page).getByRole('button', { name: '수정', exact: true }).click();
-  await at(page, `${detail}/edit`);
+  await at(page, `${detail}/edit`, heading(page, '글 수정'));
   await expect(titleBox).toHaveValue(title);
   await expect(contentBox).toHaveValue(content);
   await titleBox.fill(edited.title);
@@ -403,7 +422,7 @@ test('글 작성 → 상세 → 수정 → 삭제 — 각 단계가 반영되고
   await expect(titleBox).toHaveValue(edited.title);
   await expect(contentBox).toHaveValue(edited.content);
   await main(page).getByRole('button', { name: '저장', exact: true }).click();
-  await at(page, detail);
+  await at(page, detail, postPanel(page));
   await expect(main(page).getByRole('heading', { name: edited.title, exact: true })).toBeVisible();
   await expect(main(page).getByText(edited.content, { exact: true })).toBeVisible();
 
@@ -411,7 +430,7 @@ test('글 작성 → 상세 → 수정 → 삭제 — 각 단계가 반영되고
   // 거기에 고친 제목도 없어야 한다. 주소로 열면 없는 글이다 — 목록 화면의 조회가 끝난 뒤에 연다.
   const relisted = nextLists(page);
   await postPanel(page).getByRole('button', { name: '삭제', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   await relisted;
   await listShown(page);
   await expect(main(page).getByRole('link', { name: title, exact: true })).toHaveCount(0);
@@ -460,7 +479,7 @@ test('내 글 — 방금 쓴 글이 보인다', async ({ page }) => {
   await writePost(page, title, `본문 ${unique()}`);
 
   await banner(page).getByRole('link', { name: '내 글', exact: true }).click();
-  await at(page, '/posts/mine');
+  await at(page, '/posts/mine', heading(page, '내 글'));
   await expect(main(page).getByRole('link', { name: title, exact: true })).toBeVisible();
 
   await removeMyPost(page, title);
@@ -474,7 +493,7 @@ test('닉네임 수정 — 과거 글의 작성자 이름이 그대로다(스냅
 
   const renamed = newNickname();
   await banner(page).getByRole('link', { name: '마이페이지', exact: true }).click();
-  await at(page, '/me');
+  await at(page, '/me', heading(page, '마이페이지'));
   const profile = panel(page, '프로필');
   await profile.getByLabel('새 닉네임', { exact: true }).fill(renamed);
   await profile.getByRole('button', { name: '수정', exact: true }).click();
@@ -487,14 +506,14 @@ test('닉네임 수정 — 과거 글의 작성자 이름이 그대로다(스냅
   // 기다린다.
   const listed = nextListSent(page);
   await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   const row = main(page).getByRole('row').filter({ hasText: title });
   await expect(row.getByRole('link', { name: account.nickname, exact: true })).toBeVisible();
   // 화면 밖의 댓글은 개명 뒤에 단다 — 댓글 칸에는 새 닉네임이 보이므로 작성자 이름은 글 칸에서만 본다.
   await commentOutside(page, await listed, id);
   const reread = nextGet(page, `/api/v1/posts/${id}`);
   await row.getByRole('link', { name: title, exact: true }).click();
-  await at(page, `/posts/${id}`);
+  await at(page, `/posts/${id}`, postPanel(page));
   await detailDrawn(page, await reread, 1);
   await expect(postPanel(page).getByRole('link', { name: account.nickname, exact: true })).toBeVisible();
   await expect(postPanel(page).getByText(renamed)).toHaveCount(0);
@@ -520,7 +539,7 @@ test('로그아웃 뒤 보호된 경로 — 로그인으로 간다', async ({ pa
   const account = await signUp(page);
 
   await banner(page).getByRole('button', { name: '로그아웃' }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await expectLoggedOut(page);
   await openProtected(page);
 
@@ -543,7 +562,7 @@ test('글 상세에서 로그아웃 — 떠나는 화면이 다시 묻지 않아
   const answered = traffic.answered.length;
 
   await banner(page).getByRole('button', { name: '로그아웃' }).click();
-  await at(page, '/login');
+  await at(page, '/login', heading(page, '로그인'));
   await expectLoggedOut(page);
   // 다시 물었으면 그 응답이 여기 남는다.
   await page.waitForTimeout(500);
@@ -551,7 +570,7 @@ test('글 상세에서 로그아웃 — 떠나는 화면이 다시 묻지 않아
 
   // 목록은 조회수를 올리지 않고 서버의 값을 보인다 — 세션이 바뀌어 받아 둔 것이 없다.
   await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
-  await at(page, '/posts');
+  await at(page, '/posts', heading(page, '게시판'));
   const row = main(page).getByRole('row').filter({ hasText: title });
   await expect(row.getByRole('cell').nth(3)).toHaveText(views as string);
 
