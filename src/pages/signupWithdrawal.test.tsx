@@ -1940,8 +1940,8 @@ describe('요청을 기다리는 사이에 바뀐 세션', () => {
   describe('로그아웃', () => {
     it.each([
       ['다른 계정으로', 'B'],
-      // 같은 계정이 같은 초에 받은 토큰은 문자열이 같다(sp-docs/requirements/member.md §6.2) — 토큰을 비교해서는 가를 수 없다.
-      ['같은 계정이 같은 초에 같은 토큰 문자열로', '1'],
+      // 같은 계정이 같은 초에 받은 Access Token 은 문자열이 같다(sp-docs/requirements/member.md §6.2) — Access Token 을 비교해서는 가를 수 없다.
+      ['같은 계정이 같은 초에 같은 Access Token 문자열로', '1'],
     ])('%s 로그인한 뒤에 로그아웃의 응답이 오면 — 새 세션이 그대로이고 로그인 화면으로 옮기지 않는다', async (_, tag) => {
       const logout = held(() => NO_CONTENT);
       const { useAuthStore } = await renderApp('/login', {

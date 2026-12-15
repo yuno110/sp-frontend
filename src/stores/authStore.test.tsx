@@ -1257,8 +1257,8 @@ describe('요청을 보낸 뒤 바뀐 세션', () => {
   it.each<[string, (auth: Page['useAuthStore']) => void, string]>([
     ['로그아웃하고 다른 계정으로 로그인했으면', (auth) => relogin(auth, 'B'), 'B'],
     ['로그아웃 없이 다른 계정으로 로그인했으면', (auth) => auth.getState().setTokens(tokens('B')), 'B'],
-    // 같은 계정이 같은 초에 받은 토큰은 문자열이 같다(sp-docs/requirements/member.md §6.2) — 토큰을 비교해서는 가를 수 없다.
-    ['같은 계정이 같은 초에 다시 로그인해 토큰 문자열이 같아도', (auth) => relogin(auth, 'A'), 'A'],
+    // 같은 계정이 같은 초에 받은 Access Token 은 문자열이 같다(sp-docs/requirements/member.md §6.2) — Access Token 을 비교해서는 가를 수 없다.
+    ['같은 계정이 같은 초에 다시 로그인해 Access Token 문자열이 같아도', (auth) => relogin(auth, 'A'), 'A'],
   ])('%s — 늦은 401 로 재발급하지 않고 다시 보내지 않는다. 지금 세션의 토큰이 남는다', async (_, change, now) => {
     const { useAuthStore, useApiLogStore, errorOf, gate, request } = await waitingForResponse();
 
@@ -1562,7 +1562,7 @@ describe('다른 세션의 재발급', () => {
     expect(useAuthStore.getState()).toMatchObject({ accessToken: accessToken('B2'), refreshToken: 'RT-B2' });
   });
 
-  it('같은 계정이 같은 초에 다시 로그인해 Refresh Token 이 같으면 — 도는 재발급을 함께 기다리고 같은 값을 두 번 보내지 않는다', async () => {
+  it('같은 Refresh Token 문자열로 다시 로그인했으면 — 도는 재발급을 함께 기다리고 같은 값을 두 번 보내지 않는다', async () => {
     const gate = deferred();
     routes = {
       [REISSUE]: async () => {
@@ -1596,7 +1596,7 @@ describe('다른 세션의 재발급', () => {
 
   it.each([
     ['다르면', 'RT-B'],
-    // 같은 계정이 같은 초에 받은 토큰은 문자열이 같다(sp-docs/requirements/member.md §6.2) — 문자열로는 앞 세션의 거부와 가르지 못한다.
+    // 값이 같으면 문자열로는 앞 세션의 거부와 가르지 못한다 — 세션을 함께 본다(lib/api/client.ts 의 `reissue`).
     ['같아도', 'RT-A'],
   ])('앞 세션의 재발급이 거부로 끝나도 — 새 세션의 Refresh Token 이 보낸 값과 %s 그 세션을 지우지 않는다', async (_, refreshToken) => {
     const gate = deferred();
@@ -2184,7 +2184,7 @@ describe('토큰이 빠진 로그인 응답', () => {
 
 /**
  * 개발 빌드의 토큰 실험 화면. 손으로 하는 재발급도 같은 세션이 이어지는 것이다 — 세션을 바꾸지 않는다. 그 사이 토큰이 바뀌었으면 받은
- * 토큰을 저장하지 않는다. 같은 초의 재로그인은 문자열이 같아 저장한다(sp-docs/requirements/member.md §6.2).
+ * 토큰을 저장하지 않는다. 가르는 것은 Refresh Token 의 문자열이다 — 다시 로그인했어도 보낸 값과 같으면 저장한다.
  */
 describe('토큰 실험 화면의 수동 재발급', () => {
   const ME = 'GET /api/v1/members/me';

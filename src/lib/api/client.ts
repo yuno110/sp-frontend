@@ -107,7 +107,7 @@ async function reissue(refreshToken: string): Promise<string> {
     // 토큰을 비우는 것은 계약의 거부뿐이다(isReissueRejection). 나머지는 Refresh Token 을 그대로 두고 실패만 전한다. 새로고침이
     // auth 를 거치므로, 지우면 auth 의 장애가 로그아웃이 된다.
     if (isReissueRejection(e)) {
-      // 같은 계정이 같은 초에 받은 토큰은 문자열이 같다(requirements/member.md §6.2) — 문자열로는 앞 세션의 거부가 새 세션을 지운다. 성공은
+      // 거부는 세션도 본다 — 새 세션의 Refresh Token 이 보낸 값과 같으면 문자열로는 앞 세션의 거부가 새 세션을 지운다. 성공은
       // 문자열로 판단한다 — 서버가 그 값을 회전했으므로 받은 토큰을 버리면 그 세션의 다음 재발급이 거부된다.
       if (useAuthStore.getState().sessionGeneration !== generation) throw new SupersededReissue('그 사이 세션이 바뀌었다');
       useAuthStore.getState().clear();
@@ -129,11 +129,15 @@ const inFlight = new Map<string, Promise<string>>();
 /**
  * 지금 세션의 Access Token 을 다시 받는다. **같은 Refresh Token 으로 도는 재발급이 있으면 새로 쏘지 않고 그것을 같이 기다린다.**
  * 부트스트랩(`restoreSession`)과 401 복구가 이 한 자리를 탄다 — 같은 Refresh Token 으로 두 번 재발급하면 하나가 회전의 조건부
- * UPDATE 에 지고(api-contract.md §2.1), 그 실패가 먼저 도착하면 세션이 끝난다.
+ * UPDATE 에 진다(api-contract.md §2.1). 2026-11-11 D-17 뒤로 진 쪽도 회전부터 10초 안이면 유예로 200 이지만(requirements/member.md
+ * §6.3) 같은 Refresh Token 의 재발급을 하나로 합치는 F-02 의 요구는 그대로다(sp-docs/plan/phase2.md F-02).
  *
  * 보낸 값이 지금 값과 다른 재발급(앞 세션의 재발급)은 기다리지 않는다 — 그 결과는 `reissue()` 가 버리고, 기다리면 지금 세션의 요청이 그
- * 응답이 올 때까지 멈춘다. 세대로 가르지 않는 것은 같은 계정이 같은 초에 받은 토큰은 문자열이 같아서다(requirements/member.md §6.2) —
- * 세대로 가르면 같은 값을 두 번 보낸다. 함께 기다린 요청을 다시 보낼지는 401 복구가 세대로 따로 정한다.
+ * 응답이 올 때까지 멈춘다. 세대로 가르지 않고 보낸 값으로 묶는다 — F-02 가 합치는 단위를 Refresh Token 의 값으로 정했고
+ * (「같은 Refresh Token 으로 동시에 일어나는 재발급을 하나로 합친다」·「보낸 Refresh Token 이 지금 값과 다른 재발급은 기다리지 않는다」),
+ * 결과도 보낸 값이 아직 스토어의 값일 때만 반영한다(`reissue()`). AU-35 뒤로 Refresh Token 은 난수라 같은 계정이 같은 초에 받아도 값이
+ * 다르므로(requirements/member.md §6.2 의 블록인용) 서버가 준 값이면 다시 로그인한 세션이 앞 세션의 재발급을 함께 기다리지 않는다. 함께
+ * 기다린 요청을 다시 보낼지는 401 복구가 세대로 따로 정한다.
  */
 function refreshAccessToken(): Promise<string> {
   const { refreshToken } = useAuthStore.getState();
@@ -248,8 +252,7 @@ http.interceptors.response.use(
     const status = error.response?.status ?? null;
     const code = error.response?.data?.error?.code ?? null;
 
-    // 만료(A003)만 재발급으로 복구한다. A001·A002 는 재발급해도 같은 결과이고,
-    // 코드를 가려 버리면 이 저장소의 목적(어느 코드가 왔는지 보는 것)이 사라진다.
+    // 만료(A003)만 재발급으로 복구한다. A001·A002 는 재발급으로 복구하지 않는다.
     //
     // **재발급 요청 자신의 401 은 복구 대상이 아니다.** `/tokens` 의 수동 재발급은
     // 인터셉터가 달린 이 인스턴스를 쓰므로, 가르지 않으면 그 401 을 "복구할 수 있다" 고
@@ -268,8 +271,8 @@ http.interceptors.response.use(
       original._logged = true;
       try {
         const fresh = await refreshAccessToken();
-        // 재발급을 기다리는 사이에 세션이 바뀌었으면 다시 보내지 않는다. 재발급은 Refresh Token 문자열로 가르는데, 같은 계정이 같은
-        // 초에 받은 토큰은 문자열이 같아(requirements/member.md §6.2) 그 판단을 지난다.
+        // 재발급을 기다리는 사이에 세션이 바뀌었으면 다시 보내지 않는다. 재발급은 Refresh Token 문자열로 가르므로, 다시 로그인한 세션의
+        // 값이 보낸 값과 같으면 그 판단을 지난다.
         if (sameSession()) {
           original.headers.Authorization = `Bearer ${fresh}`;
           // 재시도는 같은 config 객체로 나간다. 표시를 지우지 않으면 **재시도가 실패해도

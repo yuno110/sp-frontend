@@ -124,8 +124,8 @@ export function TokenLabPage() {
                 const sent = refreshToken;
                 try {
                   const next = await reissue(sent);
-                  // 같은 세션이 이어지는 것이다 — 세션을 바꾸지 않는다. 그 사이 토큰이 바뀌었으면 저장하지 않는다. 같은 초의 재로그인은 문자열이
-                  // 같아 저장한다(requirements/member.md §6.2).
+                  // 같은 세션이 이어지는 것이다 — 세션을 바꾸지 않는다. 그 사이 토큰이 바뀌었으면 저장하지 않는다. 가르는 것은 Refresh Token 의
+                  // 문자열이다 — 다시 로그인했어도 보낸 값과 같으면 저장한다.
                   const unchanged = useAuthStore.getState().refreshToken === sent;
                   if (unchanged) setReissuedTokens(next);
                   setUsedRefreshToken(sent);

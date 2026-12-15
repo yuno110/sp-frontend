@@ -42,9 +42,9 @@ interface AuthState {
   withdrawal: 'account' | 'done' | null;
   /**
    * 세션의 세대. 로그인(`setTokens`)과 세션의 끝(`clear`)에서 오르고 재발급(`setReissuedTokens`)에서는 오르지 않는다 — 재발급은 같은
-   * 세션이 이어지는 것이다. 응답이 온 요청이 지금 세션의 것인지 가르는 값이다(lib/api/client.ts). 토큰을 비교해서는 가를 수 없다 — 같은
-   * 계정이 같은 초에 받은 토큰은 문자열이 같다(sp-docs/requirements/member.md §6.2). 쿼리 캐시의 수명도 이 값이 정한다
-   * (lib/queryClient.ts). 영속하지 않는다.
+   * 세션이 이어지는 것이다. 응답이 온 요청이 지금 세션의 것인지 가르는 값이다(lib/api/client.ts). Access Token 을 비교해서는 가를 수
+   * 없다 — 같은 계정이 같은 초에 받은 Access Token 은 문자열이 같다(sp-docs/requirements/member.md §6.2). 쿼리 캐시의 수명도 이 값이
+   * 정한다(lib/queryClient.ts). 영속하지 않는다.
    */
   sessionGeneration: number;
   /** 로그인의 결과 — 새 세션이다. 앞 세션의 안내를 지운다. */
