@@ -51,14 +51,24 @@ export interface LikeState {
   likeCount: number;
 }
 
-/** 댓글 — 목록·작성·수정이 같은 모양이다(§4.5). */
+/** 작성·수정 응답과 목록의 답글은 항상 활성이다(§4.5). */
 export interface Comment {
   id: number;
+  parentId: number | null;
+  deleted: false;
   writerId: number;
   writerNickname: string;
   content: string;
   createdAt: string;
 }
+
+/** 지운 부모는 답글이 남았을 때만 목록에 자리를 둔다. 답글에는 replies가 없다(§4.5·§9.7). */
+export type TopLevelComment = {
+  id: number;
+  parentId: null;
+  createdAt: string;
+  replies: (Comment & { parentId: number })[];
+} & (Comment | { deleted: true; writerId: null; writerNickname: null; content: null });
 
 /**
  * 경로 변수로 그대로 실어 보내는 식별자.

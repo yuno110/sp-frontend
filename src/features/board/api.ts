@@ -9,6 +9,7 @@ import type {
   PostListItem,
   PostSort,
   SearchType,
+  TopLevelComment,
 } from './types';
 
 /** board-service. 정본은 sp-docs/api-contract.md §4 다. */
@@ -92,12 +93,13 @@ export function unlikePost(id: PathId) {
 /** 없는 게시글의 댓글 목록은 404 `P001` 이다 — 빈 페이지 200 이 아니다(§4.5). */
 export function listComments(postId: PathId, params: { page: number; size: number }) {
   return unwrap(
-    http.get<ApiResponse<Page<Comment>>>(`/api/v1/posts/${postId}/comments`, { params }),
+    http.get<ApiResponse<Page<TopLevelComment>>>(`/api/v1/posts/${postId}/comments`, { params }),
   );
 }
 
-export function createComment(postId: PathId, content: string) {
-  return unwrap(http.post<ApiResponse<Comment>>(`/api/v1/posts/${postId}/comments`, { content }));
+export function createComment(postId: PathId, content: string, parentId?: number) {
+  const body = parentId === undefined ? { content } : { content, parentId };
+  return unwrap(http.post<ApiResponse<Comment>>(`/api/v1/posts/${postId}/comments`, body));
 }
 
 export function updateComment(id: PathId, content: string) {

@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { matchRoutes } from 'react-router-dom';
 import {
   ACCOUNTS_LIST,
+  ADD_COMMENT,
   ADMIN,
   COMMENTS,
   CONFIRM_EMAIL,
@@ -19,6 +20,7 @@ import {
   REQUEST_PASSWORD_RESET,
   RESEND_VERIFICATION,
   RESET_LINK,
+  THREADS,
   TITLE,
   VERIFY_LINK,
   WITHDRAWN_ID,
@@ -542,6 +544,28 @@ const SCREENS: Screen[] = [
     login: true,
     act: (p) => main(p).getByRole('listitem').filter({ hasText: COMMENTS[0].content }).getByRole('button', { name: '수정' }).click(),
     ready: (p) => expect(main(p).getByRole('button', { name: '저장' })).toBeVisible(),
+  },
+  {
+    route: '/posts/:id',
+    state: '답글 작성 실패와 삭제된 부모',
+    path: '/posts/1',
+    login: true,
+    api: { ...THREADS, [ADD_COMMENT]: fail('CM001') },
+    act: async (p) => {
+      await main(p).getByRole('button', { name: '답글 쓰기' }).click();
+      await main(p).getByRole('textbox', { name: '답글', exact: true }).fill(LONG_WORD);
+      await main(p).getByRole('button', { name: '답글 등록' }).click();
+    },
+    ready: (p) => codeShown(p, 'CM001'),
+  },
+  {
+    route: '/posts/:id',
+    state: '답글 수정 중',
+    path: '/posts/1',
+    login: true,
+    api: THREADS,
+    act: (p) => main(p).getByRole('list', { name: '답글' }).filter({ hasText: '먼저 쓴 답글' }).getByRole('button', { name: '수정' }).click(),
+    ready: (p) => expect(main(p).getByLabel('답글 수정')).toBeVisible(),
   },
   {
     route: '/posts/:id',

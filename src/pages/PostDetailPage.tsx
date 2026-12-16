@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Heart, Pencil, Trash2 } from 'lucide-react';
@@ -12,14 +12,14 @@ import {
   unlikePost,
   updateComment,
 } from '@/features/board/api';
-import { COMMENT_CONTENT_MAX, type PostDetail } from '@/features/board/types';
+import { COMMENT_CONTENT_MAX, type Comment, type PostDetail } from '@/features/board/types';
 import { useNoProfileMeanings } from '@/features/member/useNoProfileMeanings';
 import { fieldMessages } from '@/lib/api/client';
 import { DEV_ONLY } from '@/lib/devOnly';
 import { formatDateTime } from '@/lib/format';
 import { useMounted } from '@/lib/useMounted';
 import { useAuthStore } from '@/stores/authStore';
-import { Button, Empty, ErrorBox, FieldErrors, Panel, Textarea } from '@/components/ui';
+import { Button, Empty, ErrorBox, Field, FieldErrors, Panel, Textarea } from '@/components/ui';
 import { Pager } from '@/components/Pager';
 
 const COMMENT_SIZE = 20;
@@ -27,12 +27,12 @@ const COMMENT_SIZE = 20;
 /** 댓글 작성란·수정란이 옆에 오류를 그리는 필드. */
 const COMMENT_FIELDS = ['content'];
 
-/**
- * 마지막 실패. 어느 동작의 실패냐에 따라 그리는 자리가 갈린다 — 작성은 작성란 위, 나머지는 댓글 목록 위다.
- * 어느 동작이든 성공하면 비운다.
- */
+type ReplyDraft = { parentId: number; content: string };
+
+/** 작성 실패는 해당 작성란에, 그 자리가 사라진 답글의 실패는 목록 위에 둔다. */
 type Failure =
   | { action: 'add'; error: unknown }
+  | { action: 'reply'; error: unknown; parentId: number }
   | { action: 'save'; error: unknown; commentId: number }
   | { action: 'remove'; error: unknown };
 
@@ -55,11 +55,13 @@ export function PostDetailPage() {
 
   const [commentPage, setCommentPage] = useState(0);
   const [draft, setDraft] = useState('');
+  const [reply, setReply] = useState<ReplyDraft | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const addFailure = failure?.action === 'add' ? failure.error : null;
-  const addMeanings = useNoProfileMeanings(addFailure);
+  const replyFailure = failure?.action === 'reply' ? failure : null;
+  const addMeanings = useNoProfileMeanings(replyFailure?.error ?? addFailure);
   /** 좋아요의 마지막 실패. 다시 누르면 지우고, 실패하면 다시 둔다. */
   const [likeFailure, setLikeFailure] = useState<unknown>(null);
   /**
@@ -85,6 +87,13 @@ export function PostDetailPage() {
     retry: false,
   });
 
+  // 지운 부모의 마지막 답글이 사라지면 최상위 자리도 사라져 마지막 페이지가 줄 수 있다.
+  useEffect(() => {
+    if (!comments.isSuccess || comments.isFetching) return;
+    const lastPage = Math.max(0, comments.data.totalPages - 1);
+    if (commentPage > lastPage) setCommentPage(lastPage);
+  }, [commentPage, comments.data, comments.isSuccess, comments.isFetching]);
+
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['comments', postId] });
     void queryClient.invalidateQueries({ queryKey: ['post', postId] });
@@ -98,6 +107,16 @@ export function PostDetailPage() {
       refresh();
     },
     onError: (error) => setFailure({ action: 'add', error }),
+  });
+
+  const addReply = useMutation({
+    mutationFn: ({ parentId, content }: ReplyDraft) => createComment(postId, content, parentId),
+    onSuccess: () => {
+      setReply(null);
+      setFailure(null);
+      refresh();
+    },
+    onError: (error, { parentId }) => setFailure({ action: 'reply', parentId, error }),
   });
 
   const saveComment = useMutation({
@@ -182,11 +201,102 @@ export function PostDetailPage() {
   const mine = accountId !== null && accountId === post.data.writerId;
   const admin = role === 'ADMIN';
   const { liked, likeCount } = post.data;
-  /** 수정에 실패한 댓글의 수정란이 지금 그려져 있는가. 아니면 그 필드 오류는 목록 위 요약에 남는다. */
+  const canEdit = (c: Comment) => accountId !== null && accountId === c.writerId;
+  const editingNow = (c: Comment) => editing === c.id && canEdit(c);
+  // 입력칸이 사라졌으면 필드 오류도 요약에 남긴다. 지운 부모의 답글은 여전히 수정할 수 있다.
   const savingShown =
     failure?.action === 'save' &&
     editing === failure.commentId &&
-    (comments.data?.content.some((c) => c.id === failure.commentId) ?? false);
+    comments.data?.content.some((c) => (!c.deleted && editingNow(c)) || c.replies.some(editingNow));
+  const inlineReplyError =
+    loggedIn &&
+    replyFailure &&
+    reply?.parentId === replyFailure.parentId &&
+    comments.data?.content.some((c) => !c.deleted && c.id === reply.parentId)
+      ? replyFailure.error
+      : null;
+
+  const renderComment = (c: Comment) => {
+    const topLevel = c.parentId === null;
+    const writing = reply?.parentId === c.id;
+    return (
+      <>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <Link
+            to={`/members/${c.writerId}`}
+            className="text-sm font-medium text-default wrap-anywhere hover:text-accent-600"
+          >
+            {c.writerNickname}
+          </Link>
+          <span className="font-mono text-xs text-faint">{formatDateTime(c.createdAt)}</span>
+        </div>
+        {editingNow(c) ? (
+          <div className="mt-2 space-y-2">
+            <Textarea
+              rows={2}
+              value={editDraft}
+              maxLength={COMMENT_CONTENT_MAX}
+              aria-label={topLevel ? '댓글 수정' : '답글 수정'}
+              onChange={(e) => setEditDraft(e.target.value)}
+            />
+            <FieldErrors
+              messages={
+                failure?.action === 'save' && failure.commentId === c.id
+                  ? fieldMessages(failure.error, 'content')
+                  : []
+              }
+            />
+            <div className="flex gap-1.5">
+              <Button variant="primary" onClick={() => saveComment.mutate(c.id)}>
+                저장
+              </Button>
+              <Button onClick={() => setEditing(null)}>취소</Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <p className="mt-1 whitespace-pre-wrap text-sm text-default wrap-anywhere">{c.content}</p>
+            {loggedIn && (topLevel || canEdit(c)) ? (
+              <div className="mt-1.5 flex gap-3 text-xs">
+                {topLevel ? (
+                  <button
+                    type="button"
+                    className="text-accent-600 hover:underline"
+                    aria-expanded={writing}
+                    disabled={addReply.isPending}
+                    onClick={() => setReply(writing ? null : { parentId: c.id, content: '' })}
+                  >
+                    답글 쓰기
+                  </button>
+                ) : null}
+                {canEdit(c) ? (
+                  <button
+                    type="button"
+                    className="text-muted hover:text-default"
+                    onClick={() => {
+                      setEditing(c.id);
+                      setEditDraft(c.content);
+                    }}
+                  >
+                    수정
+                  </button>
+                ) : null}
+                {canEdit(c) || (topLevel && admin) ? (
+                  <button
+                    type="button"
+                    className="text-danger-600 hover:text-danger-500"
+                    onClick={() => removeComment.mutate(c.id)}
+                  >
+                    삭제
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
+      </>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -259,9 +369,17 @@ export function PostDetailPage() {
         </div>
       </Panel>
 
-      <Panel title={`댓글 ${comments.data ? comments.data.totalElements : ''}`}>
+      <Panel
+        title={`댓글 ${post.data.commentCount}`}
+        right={
+          comments.data ? (
+            <span className="text-xs text-faint">최상위 댓글 {comments.data.totalElements}개</span>
+          ) : null
+        }
+      >
         <ErrorBox
-          error={failure && failure.action !== 'add' ? failure.error : null}
+          error={failure && failure.action !== 'add' && !inlineReplyError ? failure.error : null}
+          meanings={replyFailure ? addMeanings : undefined}
           inlineFields={savingShown ? COMMENT_FIELDS : []}
         />
 
@@ -269,74 +387,54 @@ export function PostDetailPage() {
 
         {comments.data && comments.data.content.length > 0 ? (
           <ul className="divide-y divide-[var(--color-line-soft)]">
-            {comments.data.content.map((c) => {
-              const canEdit = accountId !== null && accountId === c.writerId;
-              return (
-                <li key={c.id} className="py-3 first:pt-0">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-sm font-medium text-default">
-                      <Link to={`/members/${c.writerId}`} className="hover:text-accent-600">
-                        {c.writerNickname}
-                      </Link>
-                    </span>
-                    <span className="font-mono text-xs text-faint">
-                      {formatDateTime(c.createdAt)}
-                    </span>
-                  </div>
-                  {editing === c.id ? (
-                    <div className="mt-2 space-y-2">
+            {comments.data.content.map((c) => (
+              <li key={c.id} className="py-3 first:pt-0">
+                {c.deleted ? (
+                  <p className="text-sm text-muted">삭제된 댓글입니다</p>
+                ) : (
+                  renderComment(c)
+                )}
+                {!c.deleted && loggedIn && reply?.parentId === c.id ? (
+                  <form
+                    className="mt-3 space-y-2 rounded-md bg-subtle p-3"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      addReply.mutate(reply);
+                    }}
+                  >
+                    <ErrorBox error={inlineReplyError} meanings={addMeanings} inlineFields={COMMENT_FIELDS} />
+                    <Field label="답글" errors={fieldMessages(inlineReplyError, 'content')}>
                       <Textarea
+                        autoFocus
                         rows={2}
-                        value={editDraft}
+                        value={reply.content}
                         maxLength={COMMENT_CONTENT_MAX}
-                        aria-label="댓글 수정"
-                        onChange={(e) => setEditDraft(e.target.value)}
+                        readOnly={addReply.isPending}
+                        onChange={(e) => setReply({ ...reply, content: e.target.value })}
                       />
-                      <FieldErrors
-                        messages={
-                          failure?.action === 'save' && failure.commentId === c.id
-                            ? fieldMessages(failure.error, 'content')
-                            : []
-                        }
-                      />
-                      <div className="flex gap-1.5">
-                        <Button variant="primary" onClick={() => saveComment.mutate(c.id)}>
-                          저장
-                        </Button>
-                        <Button onClick={() => setEditing(null)}>취소</Button>
-                      </div>
+                    </Field>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <span className="mr-auto text-xs text-faint">
+                        {reply.content.length} / {COMMENT_CONTENT_MAX}
+                      </span>
+                      <Button disabled={addReply.isPending} onClick={() => setReply(null)}>
+                        취소
+                      </Button>
+                      <Button type="submit" variant="primary" disabled={addReply.isPending}>
+                        답글 등록
+                      </Button>
                     </div>
-                  ) : (
-                    <p className="mt-1 whitespace-pre-wrap text-sm text-default wrap-anywhere">{c.content}</p>
-                  )}
-                  {editing === c.id ? null : (
-                    <div className="mt-1.5 flex gap-2 text-xs">
-                      {canEdit ? (
-                        <button
-                          type="button"
-                          className="text-muted hover:text-default"
-                          onClick={() => {
-                            setEditing(c.id);
-                            setEditDraft(c.content);
-                          }}
-                        >
-                          수정
-                        </button>
-                      ) : null}
-                      {canEdit || admin ? (
-                        <button
-                          type="button"
-                          className="text-danger-600 hover:text-danger-500"
-                          onClick={() => removeComment.mutate(c.id)}
-                        >
-                          삭제
-                        </button>
-                      ) : null}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
+                  </form>
+                ) : null}
+                {c.replies.length > 0 ? (
+                  <ul aria-label="답글" className="mt-3 ml-2 space-y-3 border-l-2 border-line-soft pl-3 sm:ml-4 sm:pl-4">
+                    {c.replies.map((child) => (
+                      <li key={child.id}>{renderComment(child)}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </li>
+            ))}
           </ul>
         ) : comments.data ? (
           <Empty>댓글이 없습니다</Empty>

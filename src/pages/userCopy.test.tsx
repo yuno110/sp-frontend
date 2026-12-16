@@ -51,7 +51,9 @@ const SERVER_MESSAGE: Record<string, string> = {
   M007: '탈퇴한 프로필입니다.',
   P001: '게시글을 찾을 수 없습니다.',
   P003: '공지를 작성하거나 변경할 권한이 없습니다.',
+  CM001: '댓글을 찾을 수 없습니다.',
   CM002: '댓글에 대한 권한이 없습니다.',
+  CM003: '답글에는 답글을 달 수 없습니다.',
   S001: '일시적으로 서비스 연동에 실패했습니다.',
   S002: '활성 프로필이 필요합니다.',
   AU003: '이메일 또는 비밀번호가 일치하지 않습니다.',
@@ -98,7 +100,27 @@ const NOTICE = {
   likeCount: 0,
   createdAt: '2026-10-28T09:00:00',
 };
-const COMMENT = { id: 5, writerId: 7, writerNickname: '테스트닉', content: '첫 댓글', createdAt: '2026-10-27T09:30:00' };
+const COMMENT = {
+  id: 5, parentId: null, deleted: false, writerId: 7, writerNickname: '테스트닉',
+  content: '첫 댓글', createdAt: '2026-10-27T09:30:00', replies: [],
+};
+// §4.5 — 최상위는 두 자리, 활성 댓글은 답글을 포함해 넷이다.
+const MY_REPLY = {
+  id: 6, parentId: 5, deleted: false, writerId: 7, writerNickname: '테스트닉',
+  content: '먼저 단 답글', createdAt: '2026-10-27T09:31:00',
+};
+const OTHER_REPLY = { ...MY_REPLY, id: 7, writerId: 9, writerNickname: '이웃', content: '다음 답글', createdAt: '2026-10-27T09:32:00' };
+const THREADS: Routes = {
+  'GET /api/v1/posts/1': () => ok({ ...POST_DETAIL, commentCount: 4 }),
+  'GET /api/v1/posts/1/comments': () => ok({
+    ...pageOf([
+      { ...COMMENT, replies: [MY_REPLY, OTHER_REPLY] },
+      { ...COMMENT, id: 8, deleted: true, writerId: null, writerNickname: null, content: null,
+        replies: [{ ...OTHER_REPLY, id: 9, parentId: 8, content: '남은 답글' }] },
+    ]),
+    size: 20,
+  }),
+};
 const pageOf = (content: unknown[]) => ({
   content,
   page: 0,
@@ -135,7 +157,7 @@ const BASE: Routes = {
   'GET /api/v1/posts?category=NOTICE': () => ok(pageOf([NOTICE])),
   'GET /api/v1/posts/me': () => ok(pageOf([POST])),
   'GET /api/v1/posts/1': (config) => ok({ ...POST_DETAIL, liked: config.headers?.Authorization ? POST_DETAIL.liked : null }),
-  'GET /api/v1/posts/1/comments': () => ok(pageOf([COMMENT])),
+  'GET /api/v1/posts/1/comments': () => ok({ ...pageOf([COMMENT]), size: 20 }),
   'GET /api/v1/members/7': () => ok({ ...PROFILE, createdAt: '2026-10-27T09:00:00', deleted: false }),
   'GET /api/v1/accounts': () => ok({ ...pageOf(ADMIN_ACCOUNTS), size: 20 }),
   'GET /api/v1/members': () => ok({ members: ADMIN_MEMBERS }),
@@ -261,8 +283,12 @@ const errorShown = () => waitFor(() => expect(document.querySelector('.bg-danger
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } });
 const section = (heading: RegExp) => screen.getByRole('heading', { name: heading }).closest('section')!;
 const commentItem = () => screen.getByText(COMMENT.content).closest('li')!;
-/** 댓글 작성란 — 댓글 수정란은 `form` 이 아니다. */
-const commentDraft = () => main().querySelector('form textarea')!;
+const commentDraft = () => screen.getByPlaceholderText(/^댓글/);
+const openReply = async () => {
+  await until([COMMENT.content], main);
+  fireEvent.click(within(commentItem()).getByRole('button', { name: '답글 쓰기' }));
+  return screen.findByRole('textbox', { name: '답글' });
+};
 const likeButton = () => within(main()).getByRole('button', { name: /^좋아요 \d+$/ });
 
 const hits = () => internalCopyIn(visibleCopy(document.body));
@@ -424,6 +450,39 @@ const COPY_STATES: CopyState[] = [
       await until([COMMENT.content]);
       fireEvent.click(within(commentItem()).getByRole('button', { name: '수정' }));
       await screen.findByRole('button', { name: '저장' });
+    },
+  },
+  {
+    name: '글 상세 — 답글 작성 중과 삭제된 댓글',
+    path: '/posts/1',
+    as: ME,
+    extra: THREADS,
+    ready: async () => {
+      await openReply();
+      await until(['삭제된 댓글입니다', '남은 답글', '답글 등록'], main);
+    },
+  },
+  {
+    name: '글 상세 — 답글 수정 중',
+    path: '/posts/1',
+    as: ME,
+    extra: THREADS,
+    ready: async () => {
+      const item = (await screen.findByText(MY_REPLY.content)).closest('li')!;
+      fireEvent.click(within(item).getByRole('button', { name: '수정' }));
+      await screen.findByRole('textbox', { name: '답글 수정' });
+    },
+  },
+  {
+    name: '글 상세 — 답글 등록 전 부모가 삭제됨',
+    path: '/posts/1',
+    as: ME,
+    extra: { 'POST /api/v1/posts/1/comments': () => fail(404, 'CM001') },
+    ready: async () => {
+      const input = await openReply();
+      type(input, '새 답글');
+      fireEvent.submit(input.closest('form')!);
+      await errorShown();
     },
   },
   {
@@ -995,6 +1054,59 @@ describe('화면마다 보이는 문구', () => {
     expect(hits()).toEqual([]);
     // 프로덕션 화면의 문장은 「~다」 체로 끝나지 않는다(CLAUDE.md 「화면 문구와 오류 표시」).
     expect(plainEndings()).toEqual([]);
+  });
+});
+
+describe('답글과 최상위 댓글 (F-14)', () => {
+  it('최상위 수와 활성 수를 구별하고 답글을 부모별 등록순으로 보여 준다', async () => {
+    await renderApp('/posts/1', { as: ME, extra: THREADS });
+    await until(['남은 답글', '최상위 댓글 2개'], main);
+    expect(section(/^첫 글/).querySelector('header')).toHaveTextContent('댓글 4');
+    const panel = section(/^댓글 4$/);
+    const parent = commentItem();
+    const deleted = screen.getByText('삭제된 댓글입니다').closest('li')!;
+    expect(within(parent).getByRole('list', { name: '답글' })).toHaveTextContent(/먼저 단 답글.*다음 답글/);
+    expect(within(deleted).getByText('남은 답글')).toBeVisible();
+    expect(within(deleted).getAllByRole('link')).toHaveLength(1);
+    expect(within(deleted).queryAllByRole('button')).toHaveLength(0);
+    expect(within(panel).getAllByRole('button', { name: '답글 쓰기' })).toHaveLength(1);
+    const own = within(screen.getByText(MY_REPLY.content).closest('li')!);
+    expect(own.getByRole('button', { name: '수정' })).toBeVisible();
+    expect(own.getByRole('button', { name: '삭제' })).toBeVisible();
+    expect(own.queryByRole('button', { name: '답글 쓰기' })).toBeNull();
+    expect(within(screen.getByText(OTHER_REPLY.content).closest('li')!).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it.each([[400, 'CM003'], [404, 'CM001'], [404, 'P001']] as const)(
+    '답글 등록이 %i %s이면 그 부모의 입력란에 안내와 입력을 남긴다',
+    async (status, code) => {
+      const send = vi.fn((_: InternalAxiosRequestConfig) => fail(status, code));
+      await renderApp('/posts/1', { as: ME, extra: { 'POST /api/v1/posts/1/comments': send } });
+      const input = await openReply();
+      type(input, '작성하던 답글');
+      const form = input.closest('form')!;
+      fireEvent.submit(form);
+      await waitFor(() => expect(form.querySelector(`[data-error-code="${code}"]`)).toBeVisible());
+      expect(form).toHaveTextContent(ERROR_SENTENCES[code].text);
+      expect(input).toHaveValue('작성하던 답글');
+      expect(JSON.parse(send.mock.calls[0][0].data)).toEqual({ content: '작성하던 답글', parentId: 5 });
+    },
+  );
+
+  it('답글 입력 오류는 입력칸과 잇고 취소하면 요약에 한 번만 남긴다', async () => {
+    const message = '댓글은 1~500자여야 합니다.';
+    await renderApp('/posts/1', {
+      as: ME,
+      extra: { 'POST /api/v1/posts/1/comments': () => fail(400, 'C001', [{ field: 'content', message }]) },
+    });
+    const input = await openReply();
+    fireEvent.submit(input.closest('form')!);
+    await until([message], main);
+    expect(input).toHaveAccessibleDescription(message);
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    fireEvent.click(within(commentItem()).getByRole('button', { name: '취소' }));
+    expect(input).not.toBeInTheDocument();
+    expect(screen.getByText(message)).toBeVisible();
   });
 });
 

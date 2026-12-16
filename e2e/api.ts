@@ -46,6 +46,8 @@ const ERRORS = {
   M007: { status: 409, message: '탈퇴한 프로필입니다.' },
   P001: { status: 404, message: '게시글을 찾을 수 없습니다.' },
   P003: { status: 403, message: '공지를 작성하거나 변경할 권한이 없습니다.' },
+  CM001: { status: 404, message: '댓글을 찾을 수 없습니다.' },
+  CM003: { status: 400, message: '답글에는 답글을 달 수 없습니다.' },
   S002: { status: 403, message: '활성 프로필이 필요합니다.' },
   AU003: { status: 401, message: '이메일 또는 비밀번호가 일치하지 않습니다.' },
   AU005: { status: 401, message: '로그인 시도가 많아 잠시 로그인할 수 없습니다.' },
@@ -203,9 +205,30 @@ export const UNLIKE = 'DELETE /api/v1/posts/1/like';
 export const likeState = (liked: boolean, likeCount: number): Reply => ok({ liked, likeCount });
 
 export const COMMENTS = [
-  { id: 5, writerId: ME.accountId, writerNickname: NICKNAME, content: `내 댓글 ${LONG_WORD}`, createdAt: '2026-10-27T09:30:00' },
-  { id: 6, writerId: OTHER_ID, writerNickname: '다른사람', content: '짧은 댓글', createdAt: '2026-10-27T10:00:00' },
+  { id: 5, parentId: null, deleted: false, writerId: ME.accountId, writerNickname: NICKNAME,
+    content: `내 댓글 ${LONG_WORD}`, createdAt: '2026-10-27T09:30:00', replies: [] },
+  { id: 6, parentId: null, deleted: false, writerId: OTHER_ID, writerNickname: '다른사람',
+    content: '짧은 댓글', createdAt: '2026-10-27T10:00:00', replies: [] },
 ];
+
+export const ADD_COMMENT = 'POST /api/v1/posts/1/comments';
+export const LIST_COMMENTS = 'GET /api/v1/posts/1/comments';
+/** §4.5·§9.7 — 지운 부모, 그 아래의 답글, 활성 부모와 두 답글. */
+const firstReply = {
+  id: 8, parentId: 6, deleted: false, writerId: ME.accountId, writerNickname: NICKNAME,
+  content: `먼저 쓴 답글 ${LONG_WORD}`, createdAt: '2026-10-27T10:15:00',
+};
+export const THREADS: Routes = {
+  'GET /api/v1/posts/1': detailOf({ ...POST_DETAIL, commentCount: 4 }),
+  [LIST_COMMENTS]: ok(pageOf([
+    { ...COMMENTS[0], deleted: true, writerId: null, writerNickname: null, content: null,
+      replies: [{ ...firstReply, id: 7, parentId: 5, content: '남은 답글', createdAt: '2026-10-27T10:10:00' }] },
+    { ...COMMENTS[1], replies: [
+      firstReply,
+      { ...firstReply, id: 9, writerId: OTHER_ID, writerNickname: '다른사람', content: '나중에 쓴 답글', createdAt: '2026-10-27T10:20:00' },
+    ] },
+  ], 20)),
+};
 
 export const MY_PROFILE = { accountId: ME.accountId, nickname: NICKNAME };
 
@@ -261,7 +284,7 @@ const BASE: Routes = {
   'GET /api/v1/posts': listOf([NOTICE_POST, POST, OTHER_POST]),
   'GET /api/v1/posts/me': ok(pageOf([POST])),
   'GET /api/v1/posts/1': detailOf(POST_DETAIL),
-  'GET /api/v1/posts/1/comments': ok(pageOf(COMMENTS, 20)),
+  [LIST_COMMENTS]: ok(pageOf(COMMENTS, 20)),
   'GET /api/v1/members/me': ok(MY_PROFILE),
   'GET /api/v1/accounts/me': ok({ email: EMAIL, createdAt: '2026-10-27T08:00:00' }),
   [`GET /api/v1/members/${ME.accountId}`]: ok({ ...MY_PROFILE, createdAt: '2026-10-27T08:05:00', deleted: false }),

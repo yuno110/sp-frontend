@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TopLevelComment } from '@/features/board/types';
 import { ERROR_SENTENCES } from '@/lib/api/errorCodes';
 
 /**
@@ -73,7 +74,7 @@ const REISSUE = 'POST /api/v1/auth/reissue';
 /** 서버의 그 글 — 눌러 둔 계정, 이 테스트가 로그인하지 않는 계정들이 누른 수, 댓글. */
 let likers = new Set<number>();
 let others = 0;
-let comments: Array<{ id: number; writerId: number; writerNickname: string; content: string; createdAt: string }> = [];
+let comments: TopLevelComment[] = [];
 
 const likeCount = () => others + likers.size;
 /** 상세 — 목록 항목의 키에 `content`·`liked`·`attachments` 를 더한 것(§4.3). */
@@ -113,12 +114,14 @@ const serverRoutes = (): Record<string, Handler> => ({
     if (account === null) return A001();
     const comment = {
       id: comments.length + 1,
+      parentId: null,
+      deleted: false as const,
       writerId: account,
       writerNickname: '테스트닉',
       content: (JSON.parse(config.data as string) as { content: string }).content,
       createdAt: '2026-11-17T09:00:00',
     };
-    comments = [...comments, comment];
+    comments = [...comments, { ...comment, replies: [] }];
     return ok(comment, 201);
   },
   [LIKE]: (config) => {
