@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { Locator, Page, Request, Response } from '@playwright/test';
 import { allowed, expect, test, type Traffic } from './fixtures.ts';
 
 /**
- * 실제 서비스와의 화면 흐름 (sp-docs/plan/phase2.md §7.2 F-06 의 검증 표). 세 서비스를 `local` 프로파일로 띄운 뒤
- * `pnpm test:e2e:live` 로 돈다. 이 테스트는 서비스를 띄우거나 내리지 않고 DB 를 만지지 않는다.
+ * 실제 서비스와의 화면 흐름 (sp-docs/plan/phase2.md §7.2 F-06, sp-docs/plan/phase2-frontend-integration.md F-16).
+ * 세 서비스를 `local` 프로파일로 띄운 뒤 `pnpm test:e2e:live` 로 돈다. 이 테스트는 서비스를 띄우거나 내리지 않고 DB 를 만지지 않는다.
  *
  * 흐름마다 계정을 화면으로 만들고(가입) 끝에 화면으로 탈퇴한다 — 탈퇴가 그 계정을 지우는 길이다. 이메일은 `EMAIL_PREFIX` 로
  * 시작하고 실행마다 다르므로 같은 스위트를 다시 돌릴 수 있다. 남는 행(탈퇴한 계정·프로필, 지운 글·댓글, 중간에 실패한 흐름의
@@ -65,9 +67,10 @@ const panel = (page: Page, title: string) =>
   main(page).locator('section').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
 /** 글 상세의 글 칸 — 제목(h1)이 있는 칸이다. 댓글 칸에도 「수정」·「삭제」가 있어 버튼을 이 안에서 찾는다. */
 const postPanel = (page: Page) => main(page).locator('section').filter({ has: page.getByRole('heading', { level: 1 }) });
-/** 그 경로의 다음 GET 응답 — 기다리기 시작한 뒤에 온 것이다. 쿼리는 보지 않는다. */
-const nextGet = (page: Page, path: string) =>
-  page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === path);
+/** 그 메서드·경로의 다음 응답 — 기다리기 시작한 뒤에 온 것이다. 쿼리는 보지 않는다. */
+const nextResponse = (page: Page, method: string, path: string) =>
+  page.waitForResponse((r) => r.request().method() === method && new URL(r.url()).pathname === path);
+const nextGet = (page: Page, path: string) => nextResponse(page, 'GET', path);
 /** 글 목록 화면이 보낼 다음 목록 GET — 그 요청의 board 주소와 Access Token 을 `commentOutside` 가 쓴다. 화면을 열기 전에 부른다. */
 const nextListSent = (page: Page) =>
   page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/api/v1/posts');
@@ -143,6 +146,7 @@ const CONFIRM = 'POST /api/v1/accounts/email-verification/confirm';
 /** Mailpit 검색 결과의 메일 하나 — 쓰는 키만 둔다. */
 interface MailSummary {
   ID: string;
+  Subject: string;
   To: Array<{ Address: string }>;
   Created: string;
 }
@@ -150,15 +154,15 @@ interface MailSummary {
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * 그 이메일로 온 인증 메일 가운데 가장 최근 것의 링크. **그 흐름의 이메일로 받은 것만 읽는다** — 이메일은 흐름마다 다르다. 메일은
- * 계정 생성·재발송이 커밋된 뒤 따로 나가므로 `count` 통이 닿을 때까지 묻는다. 재발송하면 앞 메일의 링크는 죽는다
+ * 그 이메일로 온 같은 목적의 메일 가운데 가장 최근 것의 링크. 본문을 읽기 전에 수신자와 제목을 모두 대조한다 — 재설정 흐름의
+ * 계정에는 인증 메일도 있다. 메일은 커밋 뒤 따로 나가므로 `count` 통이 닿을 때까지 묻는다. 재발송하면 앞 메일의 링크는 죽는다
  * (sp-docs/requirements/member.md §11.1).
  *
  * Mailpit 은 화면이 아니라 이 테스트가 부른다(`page.request`) — 화면의 요청이 아니므로 `Traffic` 에 섞이지 않는다. 링크는 이 화면의
- * 오리진과 인증 경로로 시작해야 한다 — 화면의 인증 경로가 메일의 링크 모양(`{FRONTEND_BASE_URL}/verify-email#token=…`,
- * sp-docs/requirements/member.md §11.5)과 맞는지 여기서 본다.
+ * 오리진과 그 목적의 경로로 시작해야 한다(sp-docs/requirements/member.md §11.5).
  */
-async function verificationLink(page: Page, email: string, count: number): Promise<string> {
+async function verificationLink(page: Page, email: string, count: number, path: 'verify-email' | 'reset-password' = 'verify-email') {
+  const subject = path === 'verify-email' ? '이메일 인증' : '비밀번호 재설정';
   let found: MailSummary[] = [];
   await expect
     .poll(
@@ -166,7 +170,9 @@ async function verificationLink(page: Page, email: string, count: number): Promi
         const response = await page.request.get(`${MAILPIT}/api/v1/search`, { params: { query: `to:"${email}"` } });
         if (!response.ok()) return `Mailpit 검색 ${response.status()}`;
         const { messages } = (await response.json()) as { messages: MailSummary[] };
-        found = messages.filter((m) => m.To.some((to) => to.Address.toLowerCase() === email.toLowerCase()));
+        found = messages.filter((m) =>
+          m.Subject === subject && m.To.some((to) => to.Address.toLowerCase() === email.toLowerCase()),
+        );
         return found.length;
       },
       { message: `${email} 로 온 메일 — Mailpit 이 ${MAILPIT} 에 떠 있고 auth 의 메일 설정이 그것을 가리키는가`, timeout: 20_000 },
@@ -176,11 +182,11 @@ async function verificationLink(page: Page, email: string, count: number): Promi
   const message = await page.request.get(`${MAILPIT}/api/v1/message/${newest.ID}`);
   expect(message.ok(), 'Mailpit 의 메일 본문').toBe(true);
   const { Text } = (await message.json()) as { Text: string };
-  const origin = new URL(page.url()).origin;
-  const shape = new RegExp(`^${escapeRegExp(origin)}/verify-email#token=[A-Za-z0-9_-]+$`);
+  const target = `${new URL(page.url()).origin}/${path}`;
+  const shape = new RegExp(`^${escapeRegExp(target)}#token=[A-Za-z0-9_-]+$`);
   const link = Text.split(/\s+/).find((word) => shape.test(word));
-  // 토큰은 그 계정의 자격이다 — 실패 메시지에는 가린 본문을 싣는다.
-  expect(link, `메일의 링크가 ${origin}/verify-email#token=… 꼴이다 — 본문: ${Text.replace(/token=\S+/g, 'token=…')}`).toBeDefined();
+  // 토큰은 그 계정의 자격이다 — 실패 메시지에 본문을 싣지 않는다.
+  expect(link, `메일의 링크가 ${target}#token=… 꼴이다`).toBeDefined();
   return link as string;
 }
 
@@ -272,30 +278,35 @@ async function openProtected(page: Page) {
 async function logIn(page: Page, account: Account) {
   await banner(page).getByRole('link', { name: '로그인', exact: true }).click();
   await at(page, '/login', heading(page, '로그인'));
+  await submitLogin(page, account, PASSWORD);
+}
+
+async function submitLogin(page: Page, account: Account, password: string) {
   await main(page).getByLabel('이메일', { exact: true }).fill(account.email);
-  await main(page).getByLabel('비밀번호', { exact: true }).fill(PASSWORD);
+  await main(page).getByLabel('비밀번호', { exact: true }).fill(password);
   await main(page).getByRole('button', { name: '로그인', exact: true }).click();
   await at(page, '/posts', heading(page, '게시판'));
   await expectLoggedIn(page, account.nickname);
 }
 
 /** 탈퇴 — 마이페이지의 탈퇴 칸에서 비밀번호를 한 번 내는 한 동작이다. 로그인 화면이 끝났다고 알리면 끝난다. */
-async function withdraw(page: Page) {
+async function withdraw(page: Page, password = PASSWORD) {
   await banner(page).getByRole('link', { name: '마이페이지', exact: true }).click();
   await at(page, '/me', heading(page, '마이페이지'));
   const section = panel(page, '탈퇴');
-  await section.getByLabel('현재 비밀번호', { exact: true }).fill(PASSWORD);
+  await section.getByLabel('현재 비밀번호', { exact: true }).fill(password);
   await section.getByRole('button', { name: '탈퇴', exact: true }).click();
   await at(page, '/login', heading(page, '로그인'));
   await expect(main(page).getByText('탈퇴했습니다.', { exact: true })).toBeVisible();
 }
 
 /** 글을 쓴다 — 목록의 「새 글」에서. 상세에 도착하면 그 글의 id 를 돌려준다. */
-async function writePost(page: Page, title: string, content: string): Promise<string> {
+async function writePost(page: Page, title: string, content: string, category?: 'FREE' | 'QNA'): Promise<string> {
   await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
   await at(page, '/posts', heading(page, '게시판'));
   await main(page).getByRole('button', { name: '새 글', exact: true }).click();
   await at(page, '/posts/new', heading(page, '새 글'));
+  if (category) await main(page).getByLabel('카테고리', { exact: true }).selectOption(category);
   await main(page).getByLabel('제목', { exact: true }).fill(title);
   await main(page).getByLabel('본문', { exact: true }).fill(content);
   await main(page).getByRole('button', { name: '등록', exact: true }).click();
@@ -577,6 +588,263 @@ test('글 상세에서 로그아웃 — 떠나는 화면이 다시 묻지 않아
   await logIn(page, account);
   await removeMyPost(page, title);
   await withdraw(page);
+});
+
+test('F-16 비밀번호 찾기 — 재설정 메일을 열어 비밀번호를 바꾸고 새 비밀번호로 로그인한다', async ({ page, traffic }) => {
+  const account = await signUp(page);
+  const password = 'Changed1!';
+  const reset = '/api/v1/accounts/password-reset';
+  await banner(page).getByRole('button', { name: '로그아웃' }).click();
+  await at(page, '/login', heading(page, '로그인'));
+  await expectLoggedOut(page);
+  await main(page).getByRole('link', { name: '비밀번호 찾기', exact: true }).click();
+  await at(page, '/reset-password/request', heading(page, '비밀번호 찾기'));
+  await main(page).getByLabel('이메일', { exact: true }).fill(account.email);
+  const requested = nextResponse(page, 'POST', reset);
+  await main(page).getByRole('button', { name: '재설정 메일 보내기' }).click();
+  await expect(main(page).getByText('요청을 받았습니다.')).toBeVisible();
+  expect((await requested).status()).toBe(202);
+
+  await page.goto(await verificationLink(page, account.email, 1, 'reset-password'));
+  await at(page, '/reset-password', heading(page, '비밀번호 재설정'));
+  await expect.poll(() => new URL(page.url()).hash === '', '주소창에서 토큰을 지웠다').toBe(true);
+  await main(page).getByLabel('새 비밀번호', { exact: true }).fill(password);
+  const confirms = () => traffic.answered.filter((a) => a.key === `POST ${reset}/confirm`);
+  expect(confirms()).toEqual([]);
+  await main(page).getByRole('button', { name: '비밀번호 바꾸기' }).click();
+  await expect(main(page).getByText('비밀번호를 바꿨습니다.')).toBeVisible();
+  expect(confirms()).toEqual([{ key: `POST ${reset}/confirm`, status: 204 }]);
+  await expectLoggedOut(page);
+
+  await main(page).getByRole('link', { name: '로그인하기', exact: true }).click();
+  await at(page, '/login', heading(page, '로그인'));
+  const loggedIn = nextResponse(page, 'POST', '/api/v1/auth/login');
+  await submitLogin(page, account, password);
+  const login = await loggedIn;
+  expect(login.status()).toBe(200);
+  expect(login.request().postDataJSON().password === password, '새 비밀번호로 로그인했다').toBe(true);
+  await withdraw(page, password);
+});
+
+async function boardData(pending: Promise<Response>, status = 200) {
+  const response = await pending;
+  expect(response.status()).toBe(status);
+  return (await response.json()).data;
+}
+
+test('F-16 카테고리 — 질문으로 쓴 글은 자유 탭에서 사라지고 질문 탭에 보인다', async ({ page }) => {
+  await signUp(page);
+  const title = `e2e 질문 ${unique()}`;
+  const id = await writePost(page, title, '질문 본문', 'QNA');
+  const other = `e2e 자유 ${unique()}`;
+  const otherId = await writePost(page, other, '자유 본문', 'FREE');
+  const listed = nextLists(page);
+  await banner(page).getByRole('link', { name: '게시판', exact: true }).click();
+  await at(page, '/posts', heading(page, '게시판'));
+  await listed;
+  const link = (name: string) => main(page).getByRole('link', { name, exact: true });
+  await expect(link(title)).toBeVisible();
+  await expect(link(other)).toBeVisible();
+  expect.soft(await link(title).evaluate(isDisplayed), '전체 탭에 질문 글이 보인다').toBe(true);
+  expect.soft(await link(other).evaluate(isDisplayed), '전체 탭에 자유 글이 보인다').toBe(true);
+
+  // 처음 여는 탭마다 두 글 중 하나만 보여야 한다. 전체 목록이나 앞 탭의 목록으로는 통과하지 않는다.
+  for (const [label, category, visibleId, visible, hidden] of [
+    ['자유', 'FREE', otherId, other, title],
+    ['질문', 'QNA', id, title, other],
+  ] as const) {
+    const tab = main(page).getByRole('group', { name: '카테고리' }).getByRole('button', { name: label, exact: true });
+    expect.soft(await tab.evaluate(isDisplayed), `${label} 탭이 보인다`).toBe(true);
+    const listing = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return r.request().method() === 'GET' && url.pathname === '/api/v1/posts' && url.searchParams.get('category') === category;
+    });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-pressed', 'true');
+    const { content } = await boardData(listing);
+    expect(content).toContainEqual(expect.objectContaining({ id: Number(visibleId), category, title: visible }));
+    expect(content).not.toContainEqual(expect.objectContaining({ title: hidden }));
+    await expect(link(visible)).toBeVisible();
+    await expect(link(visible)).toHaveAttribute('href', `/posts/${visibleId}`);
+    await expect(link(hidden)).toHaveCount(0);
+    expect.soft(await tab.evaluate(isDisplayed), `선택한 ${label} 탭이 보인다`).toBe(true);
+    expect.soft(await link(visible).evaluate(isDisplayed), `${label} 탭에 해당 글이 보인다`).toBe(true);
+  }
+  await removeMyPost(page, other);
+  await removeMyPost(page, title);
+  await withdraw(page);
+});
+
+/** 같은 주소에서도 메서드별로 board 가 허용한 OPTIONS 를 실제로 보았는지 검사한다. */
+function expectBoardPreflight(traffic: Traffic, page: Page, response: Response) {
+  const origin = new URL(page.url()).origin;
+  const method = response.request().method();
+  const { pathname } = new URL(response.url());
+  const seen = traffic.preflightsTo(pathname).filter((p) => p.method === method && p.url === response.url());
+  expect(seen.length, `${method} ${pathname} 의 preflight`).toBeGreaterThan(0);
+  for (const p of seen) {
+    expect(allowed(p, origin)).toBe(true);
+    expect(p.allowCredentials).toBeNull();
+  }
+}
+
+/** 문서를 새로 받아 메모리의 상세 캐시를 비운다. 이때 그려진 글 칸은 다시 받은 응답의 것이다. */
+async function reloadPost(page: Page, id: string) {
+  const detail = nextGet(page, `/api/v1/posts/${id}`);
+  await page.reload();
+  await at(page, `/posts/${id}`, postPanel(page));
+  await expect(panel(page, '댓글 0').getByText('댓글이 없습니다', { exact: true })).toBeVisible();
+  return boardData(detail);
+}
+
+test('F-16 좋아요 — 누르고 취소한 상태와 수가 쓰기 응답과 새로 받은 상세에 맞는다', async ({ page, traffic }) => {
+  await signUp(page);
+  const title = `e2e 좋아요 ${unique()}`;
+  const id = await writePost(page, title, '좋아요 본문');
+  await expect(panel(page, '댓글 0').getByText('댓글이 없습니다', { exact: true })).toBeVisible();
+  const like = postPanel(page).getByRole('button', { name: /^좋아요 \d+$/ });
+  const shown = async (liked: boolean, count: number) => {
+    await expect(like).toHaveAttribute('aria-pressed', String(liked));
+    await expect(like).toHaveText(`좋아요 ${count}`);
+    expect.soft(await like.evaluate(isDisplayed), `좋아요 ${count} 버튼이 보인다`).toBe(true);
+  };
+  await shown(false, 0);
+  // PUT 에 허용된 메서드가 같은 주소의 DELETE 까지 포함할 수 있다. 취소도 직접 묻도록 브라우저 캐시를 끈다.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+  for (const [method, liked, likeCount] of [['PUT', true, 1], ['DELETE', false, 0]] as const) {
+    const updated = nextResponse(page, method, `/api/v1/posts/${id}/like`);
+    await like.click();
+    const response = await updated;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).data).toEqual({ liked, likeCount });
+    await shown(liked, likeCount);
+    expectBoardPreflight(traffic, page, response);
+    expect(await reloadPost(page, id)).toMatchObject({ id: Number(id), liked, likeCount });
+    await shown(liked, likeCount);
+  }
+  await removeMyPost(page, title);
+  await withdraw(page);
+});
+
+/** toBeVisible 은 요소나 조상이 완전히 투명해도 통과하므로 브라우저에서 따로 확인한다. */
+function isDisplayed(element: Element) {
+  return element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+}
+
+test('F-16 답글 — 부모를 지워도 삭제된 댓글 자리 아래에 답글이 남는다', async ({ page }) => {
+  await signUp(page);
+  const title = `e2e 답글 ${unique()}`;
+  const id = await writePost(page, title, '답글 본문');
+  const parent = `부모 댓글 ${unique()}`;
+  const reply = `남을 답글 ${unique()}`;
+  const path = `/api/v1/posts/${id}/comments`;
+  await expect(panel(page, '댓글 0').getByText('댓글이 없습니다', { exact: true })).toBeVisible();
+  await main(page).getByPlaceholder(/^댓글/).fill(parent);
+  const created = nextResponse(page, 'POST', path);
+  await main(page).getByRole('button', { name: '등록', exact: true }).click();
+  const { id: parentId } = await boardData(created, 201);
+  const item = main(page).getByRole('listitem').filter({ hasText: parent });
+  await expect(panel(page, '댓글 1').getByText(parent, { exact: true })).toBeVisible();
+  await item.getByRole('button', { name: '답글 쓰기' }).click();
+  await item.getByLabel('답글', { exact: true }).fill(reply);
+  await item.getByRole('button', { name: '답글 등록' }).click();
+  await expect(panel(page, '댓글 2')).toBeVisible();
+  await expect(item.getByRole('list', { name: '답글' }).getByText(reply, { exact: true })).toBeVisible();
+
+  // 이 항목 안의 두 번째 삭제는 답글의 것이다. 부모 id 로 간 DELETE 와 그 뒤의 목록을 함께 확인한다.
+  const removed = nextResponse(page, 'DELETE', `/api/v1/comments/${parentId}`);
+  const refreshed = nextGet(page, path);
+  await item.getByRole('button', { name: '삭제', exact: true }).first().click();
+  expect((await removed).status()).toBe(204);
+  expect((await boardData(refreshed)).content).toMatchObject([
+    { id: parentId, deleted: true, content: null, replies: [{ parentId, content: reply, deleted: false }] },
+  ]);
+  const comments = panel(page, '댓글 1');
+  const deleted = comments.getByRole('listitem').filter({ has: page.getByText('삭제된 댓글입니다', { exact: true }) });
+  const replies = deleted.getByRole('list', { name: '답글' });
+  const notice = deleted.getByText('삭제된 댓글입니다', { exact: true });
+  const body = replies.getByText(reply, { exact: true });
+  await expect(notice).toBeVisible();
+  await expect(body).toBeVisible();
+  await expect(comments.getByText(parent, { exact: true })).toHaveCount(0);
+
+  // 표시나 배치가 잘못돼도 답글과 글을 지우고 탈퇴까지 진행한다.
+  expect.soft(await notice.evaluate(isDisplayed), '삭제 안내가 보인다').toBe(true);
+  expect.soft(await body.evaluate(isDisplayed), '답글 본문이 보인다').toBe(true);
+  const noticeBottom = await notice.evaluate((el) => el.getBoundingClientRect().bottom);
+  const replyTop = await body.evaluate((el) => el.getBoundingClientRect().top);
+  expect.soft(replyTop, '답글 본문이 삭제 안내 아래에 있다').toBeGreaterThanOrEqual(noticeBottom);
+
+  await replies.getByRole('button', { name: '삭제', exact: true }).click();
+  await expect(panel(page, '댓글 0').getByText('댓글이 없습니다', { exact: true })).toBeVisible();
+  await removeMyPost(page, title);
+  await withdraw(page);
+});
+
+test('F-16 첨부 — 올린 PNG 를 board 에서 직접 받아 갤러리에 그리고 지운다', async ({ page, traffic }) => {
+  await signUp(page);
+  const title = `e2e 이미지 ${unique()}`;
+  const id = await writePost(page, title, '첨부 본문');
+  const path = `/api/v1/posts/${id}`;
+  const filename = 'pixel.png';
+  const file = fileURLToPath(new URL(filename, import.meta.url));
+  const picker = main(page).getByLabel('이미지 첨부', { exact: true });
+  await picker.setInputFiles(file);
+  const uploaded = nextResponse(page, 'POST', `${path}/attachments`);
+  const detail = nextGet(page, path);
+  const image = page.waitForResponse((r) =>
+    r.request().resourceType() === 'image' && new URL(r.url()).pathname.startsWith('/api/v1/attachments/'),
+  );
+  await main(page).getByRole('button', { name: '이미지 올리기' }).click();
+  const upload = await uploaded;
+  expect(upload.status()).toBe(201);
+  expectBoardPreflight(traffic, page, upload);
+  const { data: attachment } = await upload.json();
+  expect(attachment).toMatchObject({ originalFilename: filename, contentType: 'image/png' });
+  expect((await boardData(detail)).attachments).toEqual([attachment]);
+
+  // 같은 board 의 다운로드 응답과 그 바이트를 실제로 해독한 img 둘 다 본다.
+  const board = new URL(upload.url()).origin;
+  expect(board).not.toBe(new URL(page.url()).origin);
+  const downloadPath = `/api/v1/attachments/${attachment.id}`;
+  const url = board + downloadPath;
+  const gallery = main(page).getByRole('list', { name: '첨부 이미지' });
+  const gone = async () => {
+    await expect(gallery).toHaveCount(0);
+    await expect(main(page).getByRole('img', { name: filename, exact: true })).toHaveCount(0);
+  };
+  try {
+    const downloaded = await image;
+    expect(downloaded.url()).toBe(url);
+    expect(downloaded.status()).toBe(200);
+    expect(downloaded.headers()['content-type']).toBe('image/png');
+    expect(await downloaded.body()).toEqual(readFileSync(file));
+    const img = gallery.getByRole('img', { name: filename, exact: true });
+    await expect(img).toBeVisible();
+    await expect(img).toHaveAttribute('src', url);
+    await expect(img).toHaveJSProperty('currentSrc', url);
+    await expect(img).toHaveJSProperty('naturalWidth', 1);
+    expect(await img.evaluate(isDisplayed), '갤러리 이미지가 보인다').toBe(true);
+  } finally {
+    // 이미지 표시에 문제가 있어도 업로드에 성공한 첨부는 화면에서 지운다.
+    const removed = nextResponse(page, 'DELETE', downloadPath);
+    const refreshed = nextGet(page, path);
+    await gallery.getByRole('button', { name: `${filename} 첨부 삭제` }).click();
+    const removal = await removed;
+    expect(removal.status()).toBe(204);
+    expectBoardPreflight(traffic, page, removal);
+    expect((await boardData(refreshed)).attachments).toEqual([]);
+    await expect(picker).toBeEnabled();
+    await gone();
+    // 삭제 직후에는 화면이 캐시에서도 먼저 뺀다. 새 문서에서 작성자의 상세가 그려진 뒤에도 없어야 한다.
+    expect((await reloadPost(page, id)).attachments).toEqual([]);
+    await expect(picker).toBeVisible();
+    await gone();
+    await removeMyPost(page, title);
+    await withdraw(page);
+  }
 });
 
 /**
