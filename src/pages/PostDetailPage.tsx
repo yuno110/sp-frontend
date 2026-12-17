@@ -13,6 +13,8 @@ import {
   updateComment,
 } from '@/features/board/api';
 import { COMMENT_CONTENT_MAX, type Comment, type PostDetail } from '@/features/board/types';
+import { UploadResults, useAttachmentUpload } from '@/features/board/AttachmentUpload';
+import { PostAttachments } from '@/features/board/PostAttachments';
 import { useNoProfileMeanings } from '@/features/member/useNoProfileMeanings';
 import { fieldMessages } from '@/lib/api/client';
 import { DEV_ONLY } from '@/lib/devOnly';
@@ -52,6 +54,8 @@ export function PostDetailPage() {
   const queryClient = useQueryClient();
   const { accountId, role, accessToken, restoring } = useAuthStore();
   const loggedIn = accessToken !== null;
+  // 상세를 다시 읽지 못해 본문과 갤러리가 내려가도 파일별 결과는 이 글의 화면에 남긴다.
+  const upload = useAttachmentUpload();
 
   const [commentPage, setCommentPage] = useState(0);
   const [draft, setDraft] = useState('');
@@ -186,10 +190,13 @@ export function PostDetailPage() {
 
   // 받기 전이다 — 세션 복원을 기다리느라 아직 묻지 않은 때도 그렇다.
   if (post.isPending) return <Empty>불러오는 중…</Empty>;
-  if (post.isError) {
+  // 첨부 자체가 지워진 글이라고 답했을 때도 이전 본문과 갤러리는 내린다.
+  const missing = upload.results.some((file) => file.status === 'failed' && file.error.code === 'P001');
+  if (post.isError || missing) {
     return (
       <div className="space-y-3">
         <ErrorBox error={post.error} />
+        <UploadResults results={upload.results} progress={upload.progress} />
         <Link to="/posts" className="text-sm text-accent-600 underline">
           목록으로
         </Link>
@@ -367,6 +374,7 @@ export function PostDetailPage() {
               무엇이 났고 어디로 가면 되는지는 남아야 한다. */}
           <ErrorBox error={likeFailure} />
         </div>
+        <PostAttachments postId={postId} files={post.data.attachments} mine={mine} upload={upload} />
       </Panel>
 
       <Panel

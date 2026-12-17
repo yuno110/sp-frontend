@@ -3,6 +3,8 @@ import { internalCopyIn } from '@/test/internalCopy';
 import { plainEndingsIn } from '@/test/plainEnding';
 import {
   ADMIN_ONLY,
+  ATTACHMENT_DELETE,
+  ATTACHMENT_UPLOAD,
   AFTER_WITHDRAWAL,
   EMAIL_VERIFICATION,
   ERROR_CODES,
@@ -56,6 +58,8 @@ describe('코드 사전', () => {
         ...Object.keys(EMAIL_VERIFICATION),
         ...Object.keys(PASSWORD_RESET),
         ...Object.keys(ADMIN_ONLY),
+        ...Object.keys(ATTACHMENT_UPLOAD),
+        ...Object.keys(ATTACHMENT_DELETE),
       ]),
     );
   });
@@ -70,6 +74,8 @@ describe('사용자 문장', () => {
     ...Object.entries(EMAIL_VERIFICATION).map(([code, s]) => [`${code} (이메일 인증 확인)`, s.text] as const),
     ...Object.entries(PASSWORD_RESET).map(([code, s]) => [`${code} (비밀번호 재설정 확인)`, s.text] as const),
     ...Object.entries(ADMIN_ONLY).map(([code, s]) => [`${code} (회원 목록)`, s.text] as const),
+    ...Object.entries(ATTACHMENT_UPLOAD).map(([code, s]) => [`${code} (첨부)`, s.text] as const),
+    ...Object.entries(ATTACHMENT_DELETE).map(([code, s]) => [`${code} (첨부 삭제)`, s.text] as const),
     ['응답 없음', NO_RESPONSE] as const,
     ['오류 응답이 아닌 실패', UNEXPECTED] as const,
   ];

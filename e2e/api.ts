@@ -39,12 +39,18 @@ export const NO_CONTENT: Reply = { status: 204 };
 const ERRORS = {
   C001: { status: 400, message: '잘못된 입력값입니다.' },
   C005: { status: 500, message: '서버 내부 오류가 발생했습니다.' },
+  C008: { status: 413, message: '요청 크기가 허용 한도를 넘었습니다.' },
   C009: { status: 429, message: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' },
   A002: { status: 401, message: '유효하지 않은 토큰입니다.' },
+  A003: { status: 401, message: '만료된 토큰입니다.' },
   A004: { status: 403, message: '권한이 없습니다.' },
   M001: { status: 404, message: '프로필을 찾을 수 없습니다.' },
   M007: { status: 409, message: '탈퇴한 프로필입니다.' },
   P001: { status: 404, message: '게시글을 찾을 수 없습니다.' },
+  P002: { status: 403, message: '게시글에 대한 권한이 없습니다.' },
+  AT001: { status: 404, message: '첨부 파일을 찾을 수 없습니다.' },
+  AT002: { status: 400, message: '허용하지 않는 파일 형식입니다.' },
+  AT003: { status: 409, message: '게시글당 첨부 파일 수를 넘었습니다.' },
   P003: { status: 403, message: '공지를 작성하거나 변경할 권한이 없습니다.' },
   CM001: { status: 404, message: '댓글을 찾을 수 없습니다.' },
   CM003: { status: 400, message: '답글에는 답글을 달 수 없습니다.' },
@@ -174,11 +180,20 @@ export const NOTICE_POST = {
   createdAt: '2026-10-28T09:00:00',
 };
 
+/** §4.7. 이미지 응답은 JSON 봉투 없이 바이트로 보낸다. */
+export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+export const ATTACHMENT = {
+  id: 7, originalFilename: '풍경.png', contentType: 'image/png', size: PNG.length, createdAt: CREATED_AT,
+};
+export const UPLOAD = 'POST /api/v1/posts/1/attachments';
+export const IMAGE = 'GET /api/v1/attachments/7';
+export const DELETE_IMAGE = 'DELETE /api/v1/attachments/7';
+
 export const POST_DETAIL = {
   ...POST,
   content: `본문 첫 줄\n${LONG_WORD}\n${'본문을 채우는 문장입니다. '.repeat(20)}`,
   liked: false,
-  attachments: [],
+  attachments: [] as (typeof ATTACHMENT)[],
 };
 
 /** 요청의 `category` 쿼리(§4.1). 없으면 `null` 이다. */
@@ -326,8 +341,9 @@ export class ApiStub {
     await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
       const request = route.request();
       const key = `${request.method()} ${new URL(request.url()).pathname}`;
-      const body = request.postData();
-      stub.sent.push({ key, body: body ? JSON.parse(body) : null });
+      const multipart = request.headers()['content-type']?.startsWith('multipart/form-data');
+      const body = multipart ? request.postDataBuffer() : request.postData();
+      stub.sent.push({ key, body: typeof body === 'string' && body ? JSON.parse(body) : body });
       const answer = stub.routes[key];
       if (!answer) {
         stub.unexpected.push(key);
@@ -335,6 +351,10 @@ export class ApiStub {
         return;
       }
       const reply = typeof answer === 'function' ? await answer(request) : answer;
+      if (Buffer.isBuffer(reply.body)) {
+        await route.fulfill({ status: reply.status, contentType: 'image/png', body: reply.body });
+        return;
+      }
       await route.fulfill({
         status: reply.status,
         headers: { 'Access-Control-Allow-Origin': stub.origin, ...reply.headers },

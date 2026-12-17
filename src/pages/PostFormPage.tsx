@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { createPost, getPost, updatePost } from '@/features/board/api';
+import { AttachmentPicker, CreatedPost, useAttachmentUpload } from '@/features/board/AttachmentUpload';
 import {
   CATEGORY_LABEL,
   POST_CONTENT_MAX,
@@ -42,6 +43,8 @@ export function PostFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const [filledCategory, setFilledCategory] = useState<PostCategory | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [createdId, setCreatedId] = useState<number | null>(null);
+  const upload = useAttachmentUpload(mode === 'create');
   const errorMeanings = useNoProfileMeanings(error);
 
   const existing = useQuery({
@@ -73,6 +76,8 @@ export function PostFormPage({ mode }: { mode: 'create' | 'edit' }) {
   );
 
   const submit = async () => {
+    if (busy || createdId !== null) return;
+    const generation = useAuthStore.getState().sessionGeneration;
     setBusy(true);
     setError(null);
     try {
@@ -80,13 +85,25 @@ export function PostFormPage({ mode }: { mode: 'create' | 'edit' }) {
         mode === 'create'
           ? await createPost(title, content, category)
           : await updatePost(postId, title, content, category);
-      if (mounted.current) navigate(`/posts/${saved.id}`);
+      if (mode === 'create' && upload.files.length) {
+        // 글은 이미 저장됐다. 일부 첨부가 실패했을 때 등록 폼을 다시 제출하면 글이 중복된다.
+        setCreatedId(saved.id);
+        const results = await upload.upload(saved.id, generation);
+        if (!results?.every((file) => file.status === 'uploaded')) return;
+      }
+      if (mounted.current && useAuthStore.getState().sessionGeneration === generation) {
+        navigate(`/posts/${saved.id}`);
+      }
     } catch (e) {
       setError(e);
     } finally {
       setBusy(false);
     }
   };
+
+  if (createdId !== null) {
+    return <CreatedPost postId={createdId} results={upload.results} progress={upload.progress} />;
+  }
 
   // 채우기 전에는 폼을 그리지 않는다 — 빈 입력칸에 쓴 것을 받은 값이 덮는다. 고칠 글을 받지 못했으면 폼 대신 그 실패를
   // 보인다. 빈 폼은 그 글이 비어 있는 것처럼 보이고, 저장하면 보지 못한 글을 덮어쓴다(AGENTS.md 불변식 9).
@@ -148,6 +165,9 @@ export function PostFormPage({ mode }: { mode: 'create' | 'edit' }) {
             maxLength={POST_CONTENT_MAX}
           />
         </Field>
+        {mode === 'create' ? (
+          <AttachmentPicker files={upload.files} select={upload.select} disabled={busy} />
+        ) : null}
         <ErrorBox error={error} meanings={errorMeanings} inlineFields={INLINE_FIELDS} />
         {/* 좁은 폭에서는 안내를 다음 줄로 넘긴다 — 한 줄에 두면 버튼이 눌려 글자가 쪼개진다. */}
         <div className="flex flex-wrap items-center gap-2">

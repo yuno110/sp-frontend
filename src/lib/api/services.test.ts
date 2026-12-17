@@ -20,6 +20,8 @@ describe('serviceOf', () => {
     ['/api/v1/posts/me', 'board'],
     ['/api/v1/posts/3/comments', 'board'],
     ['/api/v1/comments/9', 'board'],
+    ['/api/v1/posts/3/attachments', 'board'],
+    ['/api/v1/attachments/7', 'board'],
   ])('%s → %s', (path, expected) => {
     expect(serviceOf(path)).toBe(expected);
   });

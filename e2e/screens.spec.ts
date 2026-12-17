@@ -4,10 +4,12 @@ import {
   ACCOUNTS_LIST,
   ADD_COMMENT,
   ADMIN,
+  ATTACHMENT,
   COMMENTS,
   CONFIRM_EMAIL,
   CONFIRM_PASSWORD_RESET,
   EMAIL,
+  IMAGE,
   LIKE,
   LONG_WORD,
   MEMBERS_BATCH,
@@ -16,15 +18,19 @@ import {
   NICKNAME,
   NO_CONTENT,
   OTHER_POST,
+  PNG,
   POST,
+  POST_DETAIL,
   REQUEST_PASSWORD_RESET,
   RESEND_VERIFICATION,
   RESET_LINK,
   THREADS,
   TITLE,
+  UPLOAD,
   VERIFY_LINK,
   WITHDRAWN_ID,
   categoryOf,
+  detailOf,
   fail,
   likeState,
   ok,
@@ -512,6 +518,47 @@ const SCREENS: Screen[] = [
   },
 
   { route: '/posts/:id', state: '상세', path: '/posts/1', ready: (p) => shown(p, COMMENTS[1].content) },
+  {
+    route: '/posts/new',
+    state: '게시글 등록 뒤 일부 첨부 실패',
+    path: '/posts/new',
+    login: true,
+    api: {
+      'POST /api/v1/posts': ok(POST_DETAIL, 201),
+      [UPLOAD]: (request) => request.postData()?.includes('bad.png') ? fail('AT002') : ok(ATTACHMENT, 201),
+    },
+    act: async (p) => {
+      await main(p).getByLabel('이미지 첨부').setInputFiles([
+        { name: '풍경.png', mimeType: 'image/png', buffer: PNG },
+        { name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from('bad') },
+      ]);
+      await main(p).getByRole('button', { name: '등록' }).click();
+    },
+    ready: (p) => codeShown(p, 'AT002'),
+  },
+  {
+    route: '/posts/:id',
+    state: '첨부 갤러리와 긴 파일명, 업로드 실패',
+    path: '/posts/1',
+    login: true,
+    api: {
+      'GET /api/v1/posts/1': detailOf({ ...POST_DETAIL, attachments: [
+        { ...ATTACHMENT, originalFilename: '긴이름'.repeat(70) + '.png' },
+        { ...ATTACHMENT, id: 9, originalFilename: '사라진 사진.png' },
+      ] }),
+      [IMAGE]: { status: 200, body: PNG },
+      'GET /api/v1/attachments/9': fail('AT001'),
+      [UPLOAD]: fail('AT003'),
+    },
+    act: async (p) => {
+      await main(p).getByLabel('이미지 첨부').setInputFiles({ name: '사진.png', mimeType: 'image/png', buffer: PNG });
+      await main(p).getByRole('button', { name: '이미지 올리기' }).click();
+    },
+    ready: async (p) => {
+      await codeShown(p, 'AT003');
+      await shown(p, '이미지를 불러오지 못했습니다.');
+    },
+  },
   {
     route: '/posts/:id',
     state: '상세 — 내 글',

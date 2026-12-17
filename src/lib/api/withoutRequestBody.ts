@@ -1,4 +1,4 @@
-import axios, { AxiosError } from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 
 /**
  * 실패의 사본 — 요청 본문을 비운다. axios 는 보낸 설정을 오류에 싣고(`config.data`, `response.config` 도 같은 객체다) 그
@@ -9,8 +9,10 @@ import axios, { AxiosError } from 'axios';
  * 받는다. stores/authStore.ts 가 쓰므로 client.ts 에 두지 않는다(client.ts 가 그 스토어를 읽는다).
  */
 export function withoutRequestBody(failure: unknown): unknown {
-  if (!axios.isAxiosError(failure) || !failure.config) return failure;
-  const config = { ...failure.config, data: undefined };
-  const response = failure.response && { ...failure.response, config, request: undefined };
-  return new AxiosError(failure.message, failure.code, config, undefined, response);
+  if (!axios.isAxiosError(failure)) return failure;
+  // 요청 설정에는 본문 외에도 인증 헤더와 요청 식별자가 있다. 응답 헤더(Retry-After)만 필요하다.
+  const response = failure.response && {
+    ...failure.response, config: { headers: new AxiosHeaders() }, request: undefined,
+  };
+  return new AxiosError(failure.message, failure.code, undefined, undefined, response);
 }

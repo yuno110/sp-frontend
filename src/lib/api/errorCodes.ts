@@ -80,6 +80,16 @@ export const ERROR_SENTENCES: Record<string, Sentence> = {
  */
 export type Meanings = Record<string, Sentence>;
 
+/** api-contract.md §4.7. C008은 업로드에서만 파일 크기로 안내한다. */
+export const ATTACHMENT_UPLOAD = {
+  C008: { text: '파일 하나의 크기는 5MB 이하여야 합니다.' },
+  P002: { text: '글 작성자만 이미지를 첨부할 수 있습니다.' },
+} satisfies Meanings;
+
+export const ATTACHMENT_DELETE: Meanings = {
+  P002: { text: '글 작성자만 첨부 이미지를 삭제할 수 있습니다.' },
+};
+
 /**
  * `GET /api/v1/members/me` — 404 `M001` 은 프로필이 없거나 탈퇴한 것이다. 없으면 오류가 아니라 "가입 3단계가 아직" 이고
  * 클라이언트는 프로필 등록으로 안내한다. 이 응답으로는 둘을 가를 수 없다(api-contract.md §3) — 가르는 것은 공개 조회

@@ -26,6 +26,7 @@ const PREFIXES: Array<[string, ServiceName]> = [
   ['/api/v1/members', 'member'],
   ['/api/v1/posts', 'board'],
   ['/api/v1/comments', 'board'],
+  ['/api/v1/attachments', 'board'],
 ];
 
 /** 경로가 어느 서비스의 것인지. 접두어가 없으면 null 이다 — 추측하지 않는다. */

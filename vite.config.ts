@@ -26,6 +26,7 @@ export default defineConfig({
       '/api/v1/members': { target: 'http://localhost:8081', changeOrigin: true },
       '/api/v1/posts': { target: 'http://localhost:8082', changeOrigin: true },
       '/api/v1/comments': { target: 'http://localhost:8082', changeOrigin: true },
+      '/api/v1/attachments': { target: 'http://localhost:8082', changeOrigin: true },
     },
   },
   // 브라우저 테스트가 프로덕션 빌드를 띄우는 자리다(playwright.config.ts). preview 는 `server.port` 를 물려받지 않으므로

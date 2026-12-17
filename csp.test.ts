@@ -54,11 +54,17 @@ describe('contentSecurityPolicy', () => {
     expect(policy).not.toMatch(/'unsafe-inline'|'unsafe-eval'/);
   });
 
-  it('지시어는 default-src·script-src·connect-src 다', () => {
+  it('갤러리는 직접 호출에서만 board의 오리진을 허용한다', () => {
+    expect(parse(contentSecurityPolicy(DIRECT)).get('img-src')).toEqual(["'self'", 'http://127.0.0.1:9082']);
+    expect(parse(contentSecurityPolicy(PROXY)).get('img-src')).toEqual(["'self'"]);
+  });
+
+  it('지시어는 default-src·script-src·connect-src·img-src 다', () => {
     expect([...parse(contentSecurityPolicy(DIRECT)).keys()]).toEqual([
       'default-src',
       'script-src',
       'connect-src',
+      'img-src',
     ]);
     expect(parse(contentSecurityPolicy(DIRECT)).get('default-src')).toEqual(["'self'"]);
   });

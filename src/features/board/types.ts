@@ -3,7 +3,7 @@
  *
  * jworksuite6 의 `features/boards/api/types.ts` 를 베끼지 않았다 — 저쪽은 게시판 엔터티
  * (`brdId`·`boardType`)와 비밀글·고정글·첨부·`ROLE_MANAGER` 가 있는 **다른 도메인**이다.
- * 이 프로젝트에는 게시판이 하나이고 글·댓글만 있다.
+ * 이 프로젝트의 첨부는 게시글 상세와 함께 받는다.
  */
 
 /**
@@ -32,12 +32,22 @@ export interface PostListItem {
   createdAt: string;
 }
 
-/**
- * 상세 — 목록 항목의 키에 `content`·`liked` 를 더한 것. 쓰기 응답도 같은 모양이다(§4.4). §4.3 의 상세 키 가운데 `attachments` 는 이
- * 화면이 읽지 않으므로 두지 않는다.
- */
+/** 업로드 응답과 상세의 첨부 하나(§4.7). */
+export interface Attachment {
+  id: number;
+  originalFilename: string;
+  contentType: 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
+  size: number;
+  createdAt: string;
+}
+
+/** sp-docs/tech-stack.md §4.5 spring.servlet.multipart.max-file-size. 한도와 같으면 보낸다. */
+export const ATTACHMENT_MAX_BYTES = 5_242_880;
+
+/** 상세와 쓰기 응답(§4.3·§4.4). 첨부는 서버가 준 순서를 유지한다. */
 export interface PostDetail extends PostListItem {
   content: string;
+  attachments: Attachment[];
   /**
    * 요청에 실린 Access Token 의 계정이 이 글을 눌렀는가. 토큰 없이 받았으면 `null` 이다 — 「누구인지 모른다」 이고 `false`(누르지
    * 않았다)와 다르다(§4.3).

@@ -3,12 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { login } from '@/features/auth/api';
+import { CreatedPost, InterruptedUpload } from '@/features/board/AttachmentUpload';
 import { getMyProfile, getProfile } from '@/features/member/api';
 import { errorOf } from '@/lib/api/client';
 import { withoutRequestBody } from '@/lib/api/withoutRequestBody';
 import { DEV_ONLY } from '@/lib/devOnly';
 import { beginLogin, useAuthStore } from '@/stores/authStore';
-import { Button, ErrorBox, Field, Input, Panel, SessionEnded } from '@/components/ui';
+import { Button, ErrorBox, ErrorSummary, Field, Input, Panel, SessionEnded } from '@/components/ui';
 
 /**
  * 로그인한 뒤에 갈 곳 — 프로필이 아직 없으면 프로필 등록이고, 그 밖에는 목록이다. 인증한 뒤 처음 로그인하면 프로필 등록으로 이어진다
@@ -114,7 +115,10 @@ export function LoginPage() {
   };
 
   return (
-    <div className="mx-auto max-w-md">
+    <div className="mx-auto max-w-md space-y-3">
+      {ended instanceof InterruptedUpload && !withdrawn ? (
+        <CreatedPost postId={ended.postId} results={ended.results} />
+      ) : null}
       <Panel title="로그인">
         {/* 한 자리에 하나다. 프로필 탈퇴가 그 뒤에 끝날 수 있다 — 끝났으면 탈퇴했다는 것만 보인다. 세션을 끝낸 실패는 더 할 일이 없다. */}
         {withdrawn === 'done' ? (
@@ -123,6 +127,11 @@ export function LoginPage() {
           </p>
         ) : withdrawn === 'account' ? (
           <SessionEnded failure={ended} afterWithdrawal className="mb-3" />
+        ) : ended instanceof InterruptedUpload ? (
+          <div className="mb-3 space-y-2">
+            <SessionEnded failure={null} />
+            {ended.sessionError ? <ErrorSummary view={ended.sessionError} /> : null}
+          </div>
         ) : ended != null ? (
           <SessionEnded failure={ended} className="mb-3" />
         ) : null}

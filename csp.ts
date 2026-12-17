@@ -10,11 +10,18 @@ import type { Plugin } from 'vite';
 const SERVICE_BASE_URLS = ['VITE_AUTH_BASE_URL', 'VITE_MEMBER_BASE_URL', 'VITE_BOARD_BASE_URL'];
 
 export function contentSecurityPolicy(env: Record<string, string | undefined>): string {
-  const connect =
-    env.VITE_API_MODE === 'proxy'
-      ? ["'self'"]
-      : [...new Set(SERVICE_BASE_URLS.map((name) => originOf(name, env[name])))];
-  return [`default-src 'self'`, `script-src 'self'`, `connect-src ${connect.join(' ')}`].join('; ');
+  const proxy = env.VITE_API_MODE === 'proxy';
+  const connect = proxy
+    ? ["'self'"]
+    : [...new Set(SERVICE_BASE_URLS.map((name) => originOf(name, env[name])))];
+  // 갤러리만 다른 오리진의 이미지를 쓴다. auth·member 는 이미지 출처가 아니다.
+  const images = proxy ? "'self'" : `'self' ${originOf('VITE_BOARD_BASE_URL', env.VITE_BOARD_BASE_URL)}`;
+  return [
+    `default-src 'self'`,
+    `script-src 'self'`,
+    `connect-src ${connect.join(' ')}`,
+    `img-src ${images}`,
+  ].join('; ');
 }
 
 /** 주소가 비었거나 http(s) 가 아니면 빌드를 멈춘다 — 조용히 빼면 그 서비스로 가는 호출을 CSP 가 막는다. */

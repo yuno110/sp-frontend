@@ -10,7 +10,7 @@ import {
   type TextareaHTMLAttributes,
 } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { describeError } from '@/lib/api/client';
+import { describeError, type ErrorView } from '@/lib/api/client';
 import { AFTER_WITHDRAWAL, type Meanings, type Recovery } from '@/lib/api/errorCodes';
 import { DEV_ONLY } from '@/lib/devOnly';
 
@@ -201,7 +201,11 @@ export function ErrorBox({
   inlineFields?: readonly string[];
 }) {
   if (error == null) return null;
-  const view = describeError(error, meanings);
+  return <ErrorSummary view={describeError(error, meanings)} inlineFields={inlineFields} />;
+}
+
+/** 첨부 결과처럼 요청 정보를 버리고 표시할 값만 남긴 경우에도 같은 오류 상자를 쓴다. */
+export function ErrorSummary({ view, inlineFields = [] }: { view: ErrorView; inlineFields?: readonly string[] }) {
   const rest = view.fieldErrors.filter((f) => !inlineFields.includes(f.field));
   return (
     <div className="rounded-md border border-line bg-danger-50 px-3 py-2 text-sm text-danger-600">

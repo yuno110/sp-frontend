@@ -57,6 +57,8 @@ interface Retryable extends InternalAxiosRequestConfig {
   _startedAt?: number;
   /** 이 요청의 세션(stores/authStore.ts 의 `sessionGeneration`) — 보낸 때의 세션이거나 `inSession` 이 정한 세션이다. */
   _sessionGeneration?: number;
+  /** 화면이 결과를 기다리는 요청을 다른 요청의 401과 구분한다. */
+  _noticeId?: symbol;
 }
 
 /** 재발급 경로. 이 경로의 401 은 복구 대상이 아니다 — 아래 인터셉터가 그렇게 가른다. */
@@ -123,8 +125,32 @@ async function reissue(refreshToken: string): Promise<string> {
   return fresh.accessToken;
 }
 
-/** 도는 재발급 — 보낸 Refresh Token 마다 하나다. */
-const inFlight = new Map<string, Promise<string>>();
+/** 도는 재발급과 그 답을 기다리는 원요청의 401. 보낸 Refresh Token 마다 하나다. */
+const inFlight = new Map<string, { promise: Promise<string>; expired: AxiosError[] }>();
+
+type SessionNotice = (failure: unknown, ownRequest: boolean) => unknown;
+let pendingNotice: { id: symbol; generation: number; notice: SessionNotice } | undefined;
+
+/** 보호 화면이 요청을 기다리는 도중 다른 요청으로 세션이 끝나도 그 화면의 결과를 이어 보인다. */
+export function registerSessionNotice(generation: number, notice: SessionNotice) {
+  const id = Symbol();
+  pendingNotice = { id, generation, notice };
+  const release = () => {
+    // 이전 화면의 늦은 응답이 지금 화면의 등록을 지우지 않는다.
+    if (pendingNotice?.id === id) pendingNotice = undefined;
+  };
+  return { id, release };
+}
+
+function sessionFailure(expired: AxiosError[], reissueError: unknown, generation: number) {
+  // 401 복구에서는 원요청의 실패, 새로고침 복원에서는 재발급 자체의 실패를 보인다.
+  const cause = expired.at(-1) ?? reissueError;
+  if (pendingNotice?.generation !== generation) return cause;
+  const { id, notice } = pendingNotice;
+  pendingNotice = undefined;
+  const own = expired.find((error) => (error.config as Retryable | undefined)?._noticeId === id);
+  return notice(own ?? cause, own !== undefined);
+}
 
 /**
  * 지금 세션의 Access Token 을 다시 받는다. **같은 Refresh Token 으로 도는 재발급이 있으면 새로 쏘지 않고 그것을 같이 기다린다.**
@@ -139,15 +165,27 @@ const inFlight = new Map<string, Promise<string>>();
  * 다르므로(requirements/member.md §6.2 의 블록인용) 서버가 준 값이면 다시 로그인한 세션이 앞 세션의 재발급을 함께 기다리지 않는다. 함께
  * 기다린 요청을 다시 보낼지는 401 복구가 세대로 따로 정한다.
  */
-function refreshAccessToken(): Promise<string> {
-  const { refreshToken } = useAuthStore.getState();
+function refreshAccessToken(error?: AxiosError): Promise<string> {
+  const { refreshToken, sessionGeneration } = useAuthStore.getState();
   if (!refreshToken) return Promise.reject(new SupersededReissue('refreshToken 이 없다'));
   let flight = inFlight.get(refreshToken);
   if (!flight) {
-    flight = reissue(refreshToken).finally(() => inFlight.delete(refreshToken));
+    const expired: AxiosError[] = [];
+    const promise = reissue(refreshToken)
+      .catch((e: unknown) => {
+        // 세션을 잇지 못한 이유는 재발급마다 한 번만 남긴다. 기다리던 요청마다 쓰면 뒤의 401이 앞의 결과를 덮는다.
+        // 토큰을 비울지는 reissue가 정한다. 그 사이 세션이 바뀌었으면 이 실패가 끝낸 것이 아니다.
+        if (!(e instanceof SupersededReissue) && useAuthStore.getState().accessToken === null) {
+          useAuthStore.getState().setSessionFailure(sessionFailure(expired, e, sessionGeneration));
+        }
+        throw e;
+      })
+      .finally(() => inFlight.delete(refreshToken));
+    flight = { promise, expired };
     inFlight.set(refreshToken, flight);
   }
-  return flight;
+  if (error) flight.expired.push(error);
+  return flight.promise;
 }
 
 /**
@@ -164,14 +202,7 @@ export function restoreSession(): Promise<string | null> {
   const { restoring, accessToken } = useAuthStore.getState();
   if (!restoring) return Promise.resolve(accessToken);
   return refreshAccessToken()
-    .catch((e: unknown) => {
-      // 되살리지 못한 이유를 남긴다 — 보호된 경로는 로그인으로 가고 로그인 화면이, 공개 경로는 머리글 아래가 그 이유를 보인다
-      // (stores/authStore.ts 의 `sessionFailure`). 그 사이 토큰이 바뀌었으면(되살리는 창의 로그인) 이 탭은 그 세션을 놓친 것이 아니다.
-      if (!(e instanceof SupersededReissue) && useAuthStore.getState().accessToken === null) {
-        useAuthStore.getState().setSessionFailure(e);
-      }
-      return null;
-    })
+    .catch(() => null)
     .finally(() => useAuthStore.setState({ restoring: false }));
 }
 
@@ -270,7 +301,7 @@ http.interceptors.response.use(
       log(original, status, error.response?.data, null);
       original._logged = true;
       try {
-        const fresh = await refreshAccessToken();
+        const fresh = await refreshAccessToken(error);
         // 재발급을 기다리는 사이에 세션이 바뀌었으면 다시 보내지 않는다. 재발급은 Refresh Token 문자열로 가르므로, 다시 로그인한 세션의
         // 값이 보낸 값과 같으면 그 판단을 지난다.
         if (sameSession()) {
@@ -280,15 +311,8 @@ http.interceptors.response.use(
           original._logged = false;
           return http.request(original);
         }
-      } catch (e) {
-        // 재발급이 실패했다. 원래의 401 을 아래에서 그대로 돌려준다.
-        //
-        // 재발급 뒤 Access Token 이 비었으면(비울지는 reissue() 가 정한다) 이 401 이 세션을 끝낸 이유다. 보호된 화면은 곧 로그인으로
-        // 가며 이 오류를 잃으므로 로그인 화면이, 공개 화면은 머리글 아래가 이어 보인다(stores/authStore.ts 의 `sessionFailure`).
-        // 복구하는 사이에 세션이 끝났거나 바뀌었으면(SupersededReissue) 이 실패가 끝낸 것이 아니다 — 이유를 남기지 않는다.
-        if (!(e instanceof SupersededReissue) && useAuthStore.getState().accessToken === null) {
-          useAuthStore.getState().setSessionFailure(error);
-        }
+      } catch {
+        // 세션을 잇지 못한 이유는 refreshAccessToken이 남겼다. 각 요청에는 원래의 401을 아래에서 그대로 돌려준다.
       }
     }
 

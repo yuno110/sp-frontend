@@ -1,6 +1,8 @@
 import http, { unwrap } from '@/lib/api/client';
+import { baseUrlFor } from '@/lib/api/services';
 import type { ApiResponse, Page } from '@/lib/api/types';
 import type {
+  Attachment,
   Comment,
   LikeState,
   PathId,
@@ -76,6 +78,29 @@ export function updatePost(id: PathId, title: string, content: string, category:
 
 export function deletePost(id: PathId) {
   return http.delete(`/api/v1/posts/${id}`);
+}
+
+/** §4.7. JSON 기본값을 이 요청에서만 떼고 multipart 경계는 브라우저에 맡긴다. */
+export function uploadAttachment(postId: PathId, file: File, noticeId?: symbol) {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  const config = {
+    headers: { 'Content-Type': undefined },
+    timeout: 60_000,
+    _noticeId: noticeId,
+  };
+  return unwrap(http.post<ApiResponse<Attachment>>(`/api/v1/posts/${postId}/attachments`, form, config));
+}
+
+const attachmentPath = (id: number) => `/api/v1/attachments/${id}`;
+
+export function attachmentUrl(id: number) {
+  const path = attachmentPath(id);
+  return baseUrlFor(path).replace(/\/+$/, '') + path;
+}
+
+export function deleteAttachment(id: number) {
+  return http.delete(attachmentPath(id));
 }
 
 /**

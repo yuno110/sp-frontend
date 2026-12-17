@@ -42,6 +42,7 @@ const SERVER_MESSAGE: Record<string, string> = {
   C001: '잘못된 입력값입니다.',
   C004: '요청한 리소스를 찾을 수 없습니다.',
   C005: '서버 내부 오류가 발생했습니다.',
+  C008: '요청 크기가 허용 한도를 넘었습니다.',
   C009: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.',
   A001: '인증이 필요합니다.',
   A002: '유효하지 않은 토큰입니다.',
@@ -50,6 +51,9 @@ const SERVER_MESSAGE: Record<string, string> = {
   M001: '프로필을 찾을 수 없습니다.',
   M007: '탈퇴한 프로필입니다.',
   P001: '게시글을 찾을 수 없습니다.',
+  P002: '게시글에 대한 권한이 없습니다.',
+  AT002: '허용하지 않는 파일 형식입니다.',
+  AT003: '게시글당 첨부 파일 수를 넘었습니다.',
   P003: '공지를 작성하거나 변경할 권한이 없습니다.',
   CM001: '댓글을 찾을 수 없습니다.',
   CM002: '댓글에 대한 권한이 없습니다.',
@@ -88,6 +92,14 @@ const POST = {
 };
 /** 상세 — 목록 항목의 키에 `content`·`liked`·`attachments` 를 더한 것(§4.3·§9.6). `liked` 는 토큰이 없으면 `null` 이다. */
 const POST_DETAIL = { ...POST, content: '본문입니다', liked: false, attachments: [] };
+const ATTACHMENT = {
+  id: 7, originalFilename: '풍경.png', contentType: 'image/png', size: 10, createdAt: POST.createdAt,
+};
+const UPLOAD = 'POST /api/v1/posts/1/attachments';
+const DETAIL = 'GET /api/v1/posts/1';
+const IMAGE_DELETE = 'DELETE /api/v1/attachments/7';
+const GALLERY: Routes = { 'GET /api/v1/posts/1': () => ok({ ...POST_DETAIL, attachments: [ATTACHMENT] }) };
+const created = (data: unknown): Reply => ({ status: 201, body: { success: true, data, error: null } });
 /** 공지 — 관리자의 글이다. 전체 목록에 들고 최근 공지 영역에도 보인다(F-12). */
 const NOTICE = {
   id: 2,
@@ -293,7 +305,7 @@ const likeButton = () => within(main()).getByRole('button', { name: /^좋아요 
 
 const hits = () => internalCopyIn(visibleCopy(document.body));
 const plainEndings = () => plainEndingsIn(visibleCopy(document.body));
-const codeShown = (code: string) => document.querySelector(`[data-error-code="${code}"]`);
+const codeShown = (code: string) => document.querySelector<HTMLElement>(`[data-error-code="${code}"]`);
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -362,6 +374,14 @@ async function submitNewPassword() {
 
 /* ───────── 화면마다 보이는 문구 ───────── */
 
+const imageFile = (name: string, size = 10) => new File([new Uint8Array(size)], name, { type: 'image/png' });
+const resultList = () => screen.getByRole('list', { name: '첨부 결과' });
+async function sendFiles(...files: File[]) {
+  const input = await screen.findByLabelText(/^이미지 첨부/);
+  fireEvent.change(input, { target: { files } });
+  fireEvent.submit(input.closest('form')!);
+}
+
 interface CopyState {
   name: string;
   path: string;
@@ -372,6 +392,32 @@ interface CopyState {
 }
 
 const COPY_STATES: CopyState[] = [
+  {
+    name: '이미지 첨부 — 일부만 실패한 새 글',
+    path: '/posts/new',
+    as: ME,
+    extra: {
+      'POST /api/v1/posts': () => created(POST_DETAIL),
+      [UPLOAD]: ({ data }) => (data.get('file').name === '실패.png' ? fail(400, 'AT002') : created(ATTACHMENT)),
+    },
+    ready: async () => {
+      await sendFiles(imageFile('풍경.png'), imageFile('실패.png'));
+      await until(['게시글이 등록되었습니다', '첨부 완료', 'AT002', '게시글 보기'], main);
+    },
+  },
+  {
+    name: '이미지 첨부 — 표시 실패, 삭제 권한과 파일 크기 안내',
+    path: '/posts/1',
+    as: ME,
+    extra: { ...GALLERY, [IMAGE_DELETE]: () => fail(403, 'P002'), [UPLOAD]: () => fail(413, 'C008') },
+    ready: async () => {
+      fireEvent.error(await screen.findByAltText('풍경.png'));
+      fireEvent.click(screen.getByRole('button', { name: '풍경.png 첨부 삭제' }));
+      await until(['P002', '이미지를 불러오지 못했습니다.'], main);
+      await sendFiles(imageFile('사진.png'));
+      await until(['C008', '촬영 위치'], main);
+    },
+  },
   // 목록은 최근 공지 영역과 공지 배지를 함께 그린다(F-12).
   { name: '목록 — 비로그인', path: '/posts', ready: () => until([POST.title, '최근 공지']) },
   {
@@ -1054,6 +1100,486 @@ describe('화면마다 보이는 문구', () => {
     expect(hits()).toEqual([]);
     // 프로덕션 화면의 문장은 「~다」 체로 끝나지 않는다(CLAUDE.md 「화면 문구와 오류 표시」).
     expect(plainEndings()).toEqual([]);
+  });
+});
+
+describe('이미지 첨부 (F-15)', () => {
+  const create = 'POST /api/v1/posts';
+  const upload42 = 'POST /api/v1/posts/42/attachments';
+  const detail42 = 'GET /api/v1/posts/42';
+  const profile = 'GET /api/v1/members/me';
+  const reissue = 'POST /api/v1/auth/reissue';
+
+  it.each([
+    ['첨부만', [upload42], null],
+    ['첨부 먼저', [upload42, profile], null],
+    ['프로필 먼저', [profile, upload42], null],
+    ['프로필로 만료 후 첨부 201', [profile], created(ATTACHMENT)],
+    ['프로필로 만료 후 첨부 400', [profile], fail(400, 'AT002')],
+    ['프로필로 만료 후 첨부 401', [profile], fail(401, 'A003')],
+  ] as const)('재발급 거절 시 로그인에서 등록 글과 파일별 결과를 한 번만 보인다 — %s', async (_, order, late) => {
+    const held = new Map<string, { config: InternalAxiosRequestConfig; reply: (value: Reply) => void }>();
+    const hold = (config: InternalAxiosRequestConfig) =>
+      new Promise<Reply>((reply) => held.set(keyOf(config), { config, reply }));
+    const send = vi.fn((config: InternalAxiosRequestConfig) => {
+      const name = config.data.get('file').name;
+      if (name === '풍경.png') return created(ATTACHMENT);
+      if (name === '오류.png') return fail(400, 'AT002');
+      return hold(config);
+    });
+    await renderApp('/posts/new', { as: ME, strict: true, extra: {
+      [create]: () => created({ ...POST_DETAIL, id: 42 }),
+      [upload42]: send,
+      [reissue]: hold,
+    } });
+    const { useAuthStore } = await import('@/stores/authStore');
+    const { default: http } = await import('@/lib/api/client');
+    const ended: string[] = [];
+    const observer = http.interceptors.response.use(undefined, (error: AxiosError) => {
+      if (error.response?.status === 401) ended.push(keyOf(error.config!));
+      throw error;
+    });
+    const failures: unknown[] = [];
+    const stop = useAuthStore.subscribe(({ sessionFailure }) => {
+      if (sessionFailure) failures.push(sessionFailure);
+    });
+    await sendFiles(...['풍경.png', '오류.png', '만료.png', '대기.png'].map((name) => imageFile(name)));
+    await waitFor(() => expect(held.has(upload42)).toBe(true));
+    if (order.some((key) => key === profile)) {
+      await within(banner()).findByText(PROFILE.nickname);
+      routes[profile] = hold;
+      fireEvent(window, new Event('offline'));
+      fireEvent(window, new Event('online'));
+      await waitFor(() => expect(held.has(profile)).toBe(true));
+    }
+    // 401이 복구 인터셉터에 들어가고, 같은 재발급이 끝날 때까지 원요청은 어느 쪽도 끝나지 않는다.
+    for (const key of order) {
+      const request = held.get(key)!;
+      await act(async () => request.reply(fail(401, 'A003')));
+      expect(request.config).toHaveProperty('_retried', true);
+      expect(requests.filter((r) => r === reissue)).toHaveLength(1);
+      expect(ended).toEqual([]);
+    }
+    await act(async () => held.get(reissue)!.reply(fail(401, 'A002')));
+    http.interceptors.response.eject(observer);
+    expect(ended.sort()).toEqual([...order].sort());
+    expect(requests.filter((r) => r === reissue)).toHaveLength(1);
+    await until(['로그인 상태를 이어가지 못했습니다.', 'A003'], main);
+    await until(['게시글이 등록되었습니다', '게시글 보기'], main);
+    expect(location.pathname).toBe('/login');
+    expect(screen.getByRole('link', { name: '게시글 보기' })).toHaveAttribute('href', '/posts/42');
+    expect(send.mock.calls.map(([c]) => c.data.get('file').name)).toEqual(['풍경.png', '오류.png', '만료.png']);
+    const rows = within(resultList()).getAllByRole('listitem');
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toHaveTextContent('풍경.png첨부 완료');
+    expect(rows[1]).toHaveTextContent('오류.png');
+    expect(rows[1]).toContainElement(codeShown('AT002'));
+    expect(rows[2]).toHaveTextContent('만료.png');
+    if (late) {
+      expect(rows[2]).toHaveTextContent('첨부 결과를 확인하지 못했습니다');
+      expect(rows[2]).not.toHaveTextContent(/첨부 완료|첨부하지 못했습니다|보내지 않았습니다/);
+      expect(rows[2].querySelector('[data-error-code]')).toBeNull();
+      expect(section(/^로그인$/)).toContainElement(codeShown('A003'));
+      expect(main()).toHaveTextContent('게시글에서 첨부 결과를 확인하고 빠진 이미지만 다시 선택해 주세요.');
+    } else {
+      expect(rows[2]).toContainElement(codeShown('A003'));
+    }
+    expect(document.querySelectorAll('[data-error-code="A003"]')).toHaveLength(1);
+    expect(rows[3]).toHaveTextContent(/대기.png.*파일을 보내지 않았습니다/);
+    expect(rows[3].querySelector('[data-error-code]')).toBeNull();
+    expect(hits()).toEqual([]);
+    expect(plainEndings()).toEqual([]);
+    expect(useAuthStore.getState().sessionFailure).toBeNull();
+    expect(failures).toHaveLength(1);
+    // JSON으로만 보면 File·FormData는 빈 객체가 되고 AxiosError는 요청 설정 일부를 가린다.
+    function checkNotice(value: unknown) {
+      expect(value).not.toBeInstanceOf(Blob);
+      expect(value).not.toBeInstanceOf(FormData);
+      expect(value).not.toBeInstanceOf(Error);
+      expect(typeof value).not.toBe('function');
+      if (typeof value === 'object' && value !== null) {
+        expect(value).not.toHaveProperty('config');
+        expect(value).not.toHaveProperty('headers');
+        for (const child of Object.values(value)) checkNotice(child);
+      }
+    }
+    checkNotice(failures);
+    const notice = JSON.stringify(failures);
+    expect(notice).not.toContain(tokenOf(ME));
+    expect(notice).not.toContain('RT-1');
+    expect(sessionStorage.length).toBe(0);
+    if (late) {
+      const snapshot = main().textContent;
+      await act(async () => held.get(upload42)!.reply(late));
+      expect(location.pathname).toBe('/login');
+      expect(main().textContent).toBe(snapshot);
+      expect(JSON.stringify(failures)).toBe(notice);
+      expect(useAuthStore.getState().sessionFailure).toBeNull();
+      expect(useAuthStore.getState().accessToken).toBeNull();
+      expect(sessionStorage.length).toBe(0);
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(requests.filter((r) => r === reissue)).toHaveLength(1);
+    }
+    stop();
+    fireEvent.click(within(main()).getByRole('link', { name: '가입' }));
+    await screen.findByRole('heading', { name: '계정 만들기' });
+    fireEvent.click(within(banner()).getByRole('link', { name: '로그인' }));
+    await screen.findByRole('heading', { name: '로그인' });
+    expect(screen.queryByRole('list', { name: '첨부 결과' })).toBeNull();
+    expect(screen.queryByRole('link', { name: '게시글 보기' })).toBeNull();
+    expect(codeShown('A003')).toBeNull();
+  });
+
+  it('재로그인한 뒤 앞 글의 늦은 첨부 401이 새 세션과 다음 글의 첨부 안내를 건드리지 않는다', async () => {
+    const held = new Map<string, (reply: Reply) => void>();
+    const hold = (config: InternalAxiosRequestConfig) =>
+      new Promise<Reply>((reply) => held.set(keyOf(config), reply));
+    const next = { grantType: 'Bearer', accessToken: tokenOf(ADMIN), refreshToken: 'RT-2', accessTokenExpiresIn: 1800 };
+    await renderApp('/posts/new', { as: ME, extra: {
+      [profile]: hold,
+      [create]: () => created(POST_DETAIL),
+      [UPLOAD]: hold,
+      [reissue]: () => fail(401, 'A002'),
+      'POST /api/v1/auth/login': () => ok(next),
+    } });
+    await sendFiles(imageFile('이전.png'), imageFile('미전송.png'));
+    await waitFor(() => expect(held.has(UPLOAD)).toBe(true));
+    await act(async () => held.get(profile)!(fail(401, 'A003')));
+    await until(['이전.png', '첨부 결과를 확인하지 못했습니다'], main);
+    routes[profile] = () => ok({ accountId: ADMIN.sub, nickname: '관리자닉' });
+    routes[create] = () => created({ ...POST_DETAIL, id: 42, writerId: ADMIN.sub });
+    routes[upload42] = hold;
+    fireEvent.submit(main().querySelector('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: '새 글' }));
+    await sendFiles(imageFile('새파일.png'));
+    await waitFor(() => expect(held.has(upload42)).toBe(true));
+    const { useAuthStore } = await import('@/stores/authStore');
+    await act(async () => held.get(UPLOAD)!(fail(401, 'A003')));
+    expect(useAuthStore.getState()).toMatchObject({
+      accessToken: next.accessToken, refreshToken: next.refreshToken, sessionFailure: null,
+    });
+    expect(location.pathname).toBe('/posts/new');
+    expect(requests.filter((key) => key === UPLOAD || key === upload42 || key === reissue))
+      .toEqual([UPLOAD, reissue, upload42]);
+    await act(async () => held.get(upload42)!(fail(401, 'A003')));
+    await until(['새파일.png', '게시글 보기'], main);
+    expect(location.pathname).toBe('/login');
+    expect(resultList()).toContainElement(codeShown('A003'));
+    expect(main()).not.toHaveTextContent(/이전.png|미전송.png/);
+    expect(screen.getByRole('link', { name: '게시글 보기' })).toHaveAttribute('href', '/posts/42');
+  });
+
+  it.each([
+    ['첨부', '화면 이동'], ['첨부', '로그아웃'],
+    ['재발급', '화면 이동'], ['재발급', '로그아웃'],
+  ])('%s 응답 전에 %s하면 늦은 만료로 첨부 결과를 넘기지 않는다', async (waiting, action) => {
+    let resume!: (reply: Reply) => void;
+    const pending = new Promise<Reply>((resolve) => { resume = resolve; });
+    await renderApp('/posts/new', { as: ME, extra: {
+      [create]: () => created(POST_DETAIL),
+      [UPLOAD]: () => waiting === '첨부' ? pending : fail(401, 'A003'),
+      'POST /api/v1/auth/logout': () => NO_CONTENT,
+      [reissue]: () => waiting === '재발급' ? pending : fail(401, 'A002'),
+    } });
+    await sendFiles(imageFile('첫째.png'), imageFile('둘째.png'));
+    await until(['이미지를 올리고 있습니다 (1/2)'], main);
+    await waitFor(() => expect(requests).toContain(waiting === '재발급' ? reissue : UPLOAD));
+    if (action === '로그아웃') {
+      fireEvent.click(within(banner()).getByRole('button', { name: '로그아웃' }));
+      await screen.findByRole('heading', { name: '로그인' });
+      await within(banner()).findByRole('link', { name: '로그인' });
+    } else {
+      fireEvent.click(within(banner()).getByRole('link', { name: '내 글' }));
+      await until([POST.title], main);
+    }
+    const { useAuthStore } = await import('@/stores/authStore');
+    const failures: unknown[] = [];
+    const stop = useAuthStore.subscribe(({ sessionFailure }) => {
+      if (sessionFailure) failures.push(sessionFailure);
+    });
+    await act(async () => resume(fail(401, waiting === '재발급' ? 'A002' : 'A003')));
+    stop();
+    if (action === '화면 이동') {
+      await until(['로그인 상태를 이어가지 못했습니다.', 'A003'], main);
+      expect(screen.queryByRole('list', { name: '첨부 결과' })).toBeNull();
+      // 원래 오류의 요청 설정에는 인증 헤더와 첨부 요청 식별자가 있다.
+      expect(failures).toHaveLength(1);
+      const error = failures[0] as AxiosError;
+      expect(error.config).toBeUndefined();
+      expect(error.response?.config.data).toBeUndefined();
+      expect(error.response?.config.headers.Authorization).toBeUndefined();
+      expect(error.response?.config).not.toHaveProperty('_noticeId');
+    } else {
+      expect(failures).toHaveLength(0);
+      expect(codeShown('A003')).toBeNull();
+      expect(requests.filter((r) => r === reissue)).toHaveLength(waiting === '재발급' ? 1 : 0);
+    }
+    expect(location.pathname).toBe('/login');
+    expect(requests.filter((r) => r === UPLOAD)).toHaveLength(1);
+    expect(screen.queryByRole('link', { name: '게시글 보기' })).toBeNull();
+    expect(main()).not.toHaveTextContent(/첫째.png|둘째.png/);
+  });
+
+  it('생성 응답과 각 첨부 응답을 기다리고 새 글의 상세로 이동한다', async () => {
+    let createDone!: (reply: Reply) => void;
+    let firstDone!: (reply: Reply) => void;
+    const saved = new Promise<Reply>((resolve) => { createDone = resolve; });
+    const first = new Promise<Reply>((resolve) => { firstDone = resolve; });
+    const post = { ...POST_DETAIL, id: 42 };
+    const other = { ...ATTACHMENT, id: 9, originalFilename: '바다.png' };
+    const send = vi.fn(({ data }: InternalAxiosRequestConfig) =>
+      data.get('file').name === '풍경.png' ? first : created(other),
+    );
+    const sent = () => requests.filter((r) => r === create || r.endsWith('/attachments') || r === detail42);
+    await renderApp('/posts/new', { as: ME, extra: {
+      [create]: () => saved,
+      [UPLOAD]: send,
+      [upload42]: send,
+      [detail42]: () => ok({ ...post, attachments: [ATTACHMENT, other] }),
+      'GET /api/v1/posts/42/comments': () => ok({ ...pageOf([COMMENT]), size: 20 }),
+    } });
+    type(screen.getByLabelText(/^제목/), post.title);
+    type(screen.getByLabelText(/^본문/), post.content);
+    await sendFiles(imageFile('풍경.png'), imageFile('바다.png'));
+    await waitFor(() => expect(sent()).toEqual([create]));
+    await act(async () => createDone(created(post)));
+    expect(sent()).toEqual([create, upload42]);
+    expect(send.mock.calls[0][0].data.get('file').name).toBe('풍경.png');
+    await act(async () => firstDone(created(ATTACHMENT)));
+    expect(sent()).toEqual([create, upload42, upload42, detail42]);
+    expect(send.mock.calls.map(([c]) => c.data.get('file').name)).toEqual(['풍경.png', '바다.png']);
+    expect(location.pathname).toBe('/posts/42');
+    const gallery = await screen.findByRole('list', { name: '첨부 이미지' });
+    expect(within(gallery).getAllByRole('img').map((img) => img.getAttribute('alt'))).toEqual(['풍경.png', '바다.png']);
+    expect(screen.queryByLabelText(/^제목/)).toBeNull();
+  });
+
+  it('글 작성이 거절되면 첨부 요청 없이 입력과 선택을 유지한다', async () => {
+    await renderApp('/posts/new', { as: ME, extra: {
+      [create]: () => fail(400, 'C001'),
+      [UPLOAD]: () => created(ATTACHMENT),
+    } });
+    type(screen.getByLabelText(/^본문/), POST_DETAIL.content);
+    await sendFiles(imageFile('첫째.png'), imageFile('둘째.png'));
+    await waitFor(() => expect(codeShown('C001')).toBeVisible());
+    expect(requests.filter((r) => r.startsWith('POST '))).toEqual([create]);
+    expect(location.pathname).toBe('/posts/new');
+    expect(screen.getByLabelText(/^본문/)).toHaveValue(POST_DETAIL.content);
+    expect(screen.getByRole('list', { name: '선택한 이미지' })).toHaveTextContent(/첫째.png.*둘째.png/);
+    expect(screen.getByRole('button', { name: '등록' })).toBeEnabled();
+    expect(screen.queryByRole('link', { name: '게시글 보기' })).toBeNull();
+  });
+
+  it('글이 등록돼야 파일별로 보내고 실패한 파일과 코드를 구분한다', async () => {
+    const send = vi.fn(({ data }: InternalAxiosRequestConfig) =>
+      data.get('file').name === '오류.png' ? fail(400, 'AT002') : created(ATTACHMENT),
+    );
+    await renderApp('/posts/new', {
+      as: ME, extra: { [create]: () => created(POST_DETAIL), [UPLOAD]: send },
+    });
+    await until(['촬영 위치'], main);
+    type(screen.getByLabelText(/^제목/), POST.title);
+    type(screen.getByLabelText(/^본문/), POST_DETAIL.content);
+    await sendFiles(imageFile('오류.png'), imageFile('풍경.png'));
+    await until(['게시글이 등록되었습니다', '게시글 보기'], main);
+    expect(requests.filter((r) => r === create || r === UPLOAD)).toEqual([create, UPLOAD, UPLOAD]);
+    expect(send.mock.calls.map(([c]) => c.data.get('file').name)).toEqual(['오류.png', '풍경.png']);
+    for (const [config] of send.mock.calls) {
+      expect(config.headers.Authorization).toBe(`Bearer ${tokenOf(ME)}`);
+      expect(config.timeout).toBe(60_000);
+      expect(config.data).toBeInstanceOf(FormData);
+      expect([...config.data.keys()]).toEqual(['file']);
+    }
+    const results = within(resultList()).getAllByRole('listitem');
+    expect(results[0]).toHaveTextContent(/오류.png.*첨부하지 못했습니다/);
+    expect(results[0].querySelector('[data-error-code="AT002"]')).toBeVisible();
+    expect(results[1]).toHaveTextContent('풍경.png첨부 완료');
+    expect(screen.getByRole('link', { name: '게시글 보기' })).toHaveAttribute('href', '/posts/1');
+    expect(screen.queryByRole('button', { name: '등록' })).toBeNull();
+  });
+
+  it('첫 첨부 중 세션이 바뀌면 다음 파일은 보내지 않는다', async () => {
+    let finish!: (reply: Reply) => void;
+    const pending = new Promise<Reply>((resolve) => { finish = resolve; });
+    await renderApp('/posts/new', {
+      as: ME, extra: { 'POST /api/v1/posts': () => created(POST_DETAIL), [UPLOAD]: () => pending },
+    });
+    await sendFiles(imageFile('첫째.png'), imageFile('둘째.png'));
+    await until(['이미지를 올리고 있습니다 (1/2)'], main);
+    expect(hits()).toEqual([]);
+    expect(plainEndings()).toEqual([]);
+    const { useAuthStore } = await import('@/stores/authStore');
+    await act(async () => {
+      useAuthStore.getState().setTokens({
+        grantType: 'Bearer', accessToken: tokenOf(ADMIN), refreshToken: 'RT-2', accessTokenExpiresIn: 1800,
+      });
+      finish(created(ATTACHMENT));
+    });
+    await until(['로그인 상태가 바뀌어 파일을 보내지 않았습니다.'], main);
+    expect(requests.filter((r) => r === UPLOAD)).toHaveLength(1);
+    expect(hits()).toEqual([]);
+    expect(plainEndings()).toEqual([]);
+  });
+
+  it('42번 글에 한도와 같은 크기만 보내고 그 글을 다시 읽는다. 1바이트 초과 파일에는 코드가 없다', async () => {
+    const image = { ...ATTACHMENT, originalFilename: '한도.png', size: 5_242_880 };
+    const send = vi.fn((_: InternalAxiosRequestConfig) => created(image));
+    await renderApp('/posts/42', { as: ME, extra: {
+      [detail42]: () => ok({ ...POST_DETAIL, id: 42, attachments: send.mock.calls.length ? [image] : [] }),
+      'GET /api/v1/posts/42/comments': () => ok({ ...pageOf([]), size: 20 }),
+      [upload42]: send,
+      [UPLOAD]: () => created(image),
+    } });
+    await sendFiles(imageFile('초과.png', 5_242_881), imageFile('한도.png', 5_242_880));
+    await until(['첨부 완료'], main);
+    expect(requests.filter((key) => key.endsWith('/attachments') || /^GET \/api\/v1\/posts\/\d+$/.test(key)))
+      .toEqual([detail42, upload42, detail42]);
+    const gallery = await screen.findByRole('list', { name: '첨부 이미지' });
+    expect(within(gallery).getByRole('img', { name: '한도.png' })).toBeVisible();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].data.get('file').size).toBe(5_242_880);
+    const results = within(resultList()).getAllByRole('listitem');
+    expect(results[0]).toHaveTextContent(/초과.png.*파일 하나의 크기는 5MB 이하여야 합니다/);
+    expect(results[0].querySelector('[data-error-code]')).toBeNull();
+    expect(results[1]).toHaveTextContent('한도.png첨부 완료');
+  });
+
+  it('크기 때문에 보낸 파일이 없으면 상세를 다시 읽지 않는다', async () => {
+    await renderApp('/posts/1', { as: ME });
+    await sendFiles(imageFile('초과.png', 5_242_881));
+    await until(['첨부하지 못했습니다'], main);
+    expect(requests.filter((r) => r === DETAIL || r === UPLOAD)).toEqual([DETAIL]);
+    expect(resultList()).toHaveTextContent(/초과.png.*파일 하나의 크기는 5MB 이하여야 합니다/);
+    expect(resultList().querySelector('[data-error-code]')).toBeNull();
+  });
+
+  it.each([
+    [400, 'C001', '입력한 내용을 확인해 주세요.'],
+    [409, 'AT003', '한 게시글에 첨부할 수 있는 파일 수를 넘었습니다.'],
+    [413, 'C008', '파일 하나의 크기는 5MB 이하여야 합니다.'],
+    [403, 'P002', '글 작성자만 이미지를 첨부할 수 있습니다.'],
+  ] as const)('첨부 실패 %i %s를 그 파일에 표시한다', async (status, code, text) => {
+    await renderApp('/posts/1', { as: ME, extra: { [UPLOAD]: () => fail(status, code) } });
+    await sendFiles(imageFile('사진.png', code === 'C001' ? 0 : 10));
+    await until([text, code], main);
+    expect(requests.filter((r) => r === DETAIL || r === UPLOAD)).toEqual([DETAIL, UPLOAD]);
+    expect(resultList()).toHaveTextContent('사진.png');
+    expect(resultList()).toContainElement(codeShown(code));
+    expect(resultList()).toHaveTextContent(text);
+    expect(hits()).toEqual([]);
+  });
+
+  it('첨부 요청이 P001이면 다시 조회하지 않고 이전 글을 숨긴다', async () => {
+    await renderApp('/posts/1', { as: ME, extra: { ...GALLERY, [UPLOAD]: () => fail(404, 'P001') } });
+    expect(await screen.findByAltText('풍경.png')).toBeVisible();
+    await sendFiles(imageFile('사진.png'));
+    await waitFor(() => expect(codeShown('P001')).toBeVisible());
+    expect(requests.filter((r) => r === DETAIL || r === UPLOAD)).toEqual([DETAIL, UPLOAD]);
+    expect(resultList()).toContainElement(codeShown('P001'));
+    expect(main()).not.toHaveTextContent(POST_DETAIL.content);
+    expect(screen.queryByRole('list', { name: '첨부 이미지' })).toBeNull();
+    expect(screen.queryByLabelText(/^이미지 첨부/)).toBeNull();
+  });
+
+  it.each(['성공', '실패'])('첨부 응답이 없으면 재조회 %s 후에도 파일명과 연결 실패를 남긴다', async (result) => {
+    await renderApp('/posts/1', { as: ME, extra: { [UPLOAD]: () => 'no-response' } });
+    await until([POST.title], main);
+    routes[DETAIL] = () => result === '성공' ? ok({ ...POST_DETAIL, attachments: [ATTACHMENT] }) : fail(500, 'C005');
+    await sendFiles(imageFile('풍경.png'));
+    if (result === '성공') expect(await screen.findByAltText('풍경.png')).toBeVisible();
+    else await waitFor(() => expect(codeShown('C005')).toBeVisible());
+    expect(requests.filter((r) => r === DETAIL || r === UPLOAD)).toEqual([DETAIL, UPLOAD, DETAIL]);
+    expect(resultList()).toHaveTextContent('풍경.png');
+    expect(resultList()).toHaveTextContent(NO_RESPONSE);
+    expect(resultList()).not.toHaveTextContent(/크기|5MB/);
+    expect(resultList().querySelector('[data-error-code]')).toBeNull();
+  });
+
+  it.each([[500, 'C005'], [404, 'P001']] as const)(
+    '첨부 일부 성공 후 재조회가 %i %s이면 파일별 결과만 남기고 이전 글은 숨긴다',
+    async (status, code) => {
+      await renderApp('/posts/1', { as: ME, extra: {
+        ...GALLERY,
+        [UPLOAD]: ({ data }) => data.get('file').name === '구름.png'
+          ? created({ ...ATTACHMENT, id: 9, originalFilename: '구름.png' })
+          : fail(409, 'AT003'),
+      } });
+      expect(await screen.findByAltText('풍경.png')).toBeVisible();
+      routes[DETAIL] = () => fail(status, code);
+      await sendFiles(imageFile('구름.png'), imageFile('오류.png'));
+      await waitFor(() => expect(codeShown(code)).toBeVisible());
+      expect(requests.filter((r) => r === DETAIL || r === UPLOAD)).toEqual([DETAIL, UPLOAD, UPLOAD, DETAIL]);
+      const rows = within(resultList()).getAllByRole('listitem');
+      expect(rows[0]).toHaveTextContent('구름.png첨부 완료');
+      expect(rows[1]).toHaveTextContent(/오류.png.*첨부하지 못했습니다/);
+      expect(rows[1]).toContainElement(codeShown('AT003'));
+      expect(main()).not.toHaveTextContent(POST_DETAIL.content);
+      expect(screen.queryByRole('list', { name: '첨부 이미지' })).toBeNull();
+      expect(screen.queryByLabelText(/^이미지 첨부/)).toBeNull();
+      expect(hits()).toEqual([]);
+      expect(plainEndings()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['다른 일반 회원', { ...ME, sub: 12 }, 9],
+    ['다른 관리자', ADMIN, 3],
+  ] as const)('%s에게는 받은 순서의 공개 이미지만 보인다', async (_, as, secondId) => {
+    const attachments = [ATTACHMENT, { ...ATTACHMENT, id: secondId, originalFilename: '바다.png' }];
+    await renderApp('/posts/1', { as, extra: { [DETAIL]: () => ok({ ...POST_DETAIL, attachments }) } });
+    const list = await screen.findByRole('list', { name: '첨부 이미지' });
+    const base = import.meta.env.VITE_API_MODE === 'proxy' ? '' : (import.meta.env.VITE_BOARD_BASE_URL ?? '').replace(/\/+$/, '');
+    const links = within(list).getAllByRole('link');
+    expect(links).toHaveLength(2);
+    for (const [index, id] of [7, secondId].entries()) {
+      const url = `${base}/api/v1/attachments/${id}`;
+      expect(links[index]).toHaveAttribute('href', url);
+      const image = within(links[index]).getByRole('img');
+      expect(image).toHaveAttribute('alt', index === 0 ? '풍경.png' : '바다.png');
+      expect(image).toHaveAttribute('src', url);
+    }
+    expect(screen.queryByLabelText(/^이미지 첨부/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /첨부 삭제|이미지 올리기/ })).toBeNull();
+  });
+
+  it('관리자도 자신의 글에 이미지를 올리고 삭제할 수 있다', async () => {
+    await renderApp('/posts/1', { as: ADMIN, extra: {
+      [DETAIL]: () => ok({ ...POST_DETAIL, writerId: ADMIN.sub, attachments: [ATTACHMENT] }),
+    } });
+    expect(await screen.findByLabelText(/^이미지 첨부/)).toBeEnabled();
+    expect(screen.getByRole('button', { name: '풍경.png 첨부 삭제' })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(/^이미지 첨부/), { target: { files: [imageFile('바다.png')] } });
+    expect(screen.getByRole('button', { name: '이미지 올리기' })).toBeEnabled();
+  });
+
+  it('둘째 사진 삭제를 거절하면 둘 다 유지하고 204를 받으면 첫째만 남긴다', async () => {
+    const second = { ...ATTACHMENT, id: 9, originalFilename: '바다.png' };
+    const removeSecond = 'DELETE /api/v1/attachments/9';
+    let attachments = [ATTACHMENT, second];
+    let finish!: (reply: Reply) => void;
+    const pending = new Promise<Reply>((resolve) => { finish = resolve; });
+    const erase = vi.fn((_: InternalAxiosRequestConfig): Reply | Promise<Reply> => fail(403, 'P002'));
+    await renderApp('/posts/1', { as: ME, extra: {
+      [DETAIL]: () => ok({ ...POST_DETAIL, attachments }),
+      [IMAGE_DELETE]: erase,
+      [removeSecond]: erase,
+    } });
+    const remove = await screen.findByRole('button', { name: '바다.png 첨부 삭제' });
+    fireEvent.click(remove);
+    await until(['P002', '글 작성자만 첨부 이미지를 삭제할 수 있습니다.'], main);
+    expect(requests.filter((r) => r.startsWith('DELETE '))).toEqual([removeSecond]);
+    expect(screen.getByAltText('풍경.png')).toBeVisible();
+    expect(screen.getByAltText('바다.png')).toBeVisible();
+    erase.mockImplementationOnce(() => pending);
+    fireEvent.click(remove);
+    await waitFor(() => expect(erase).toHaveBeenCalledTimes(2));
+    expect(screen.getByAltText('바다.png')).toBeVisible();
+    attachments = [ATTACHMENT];
+    await act(async () => finish(NO_CONTENT));
+    await waitFor(() => expect(screen.queryByAltText('바다.png')).toBeNull());
+    expect(screen.getByAltText('풍경.png')).toBeVisible();
+    expect(requests.filter((r) => r.startsWith('DELETE '))).toEqual([removeSecond, removeSecond]);
+    for (const [config] of erase.mock.calls) expect(config.headers.Authorization).toBe(`Bearer ${tokenOf(ME)}`);
   });
 });
 
